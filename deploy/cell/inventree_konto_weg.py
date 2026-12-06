@@ -4,7 +4,7 @@
 from django.contrib.auth import get_user_model
 
 from company.models import Company
-from order.models import PurchaseOrder
+from order.models import PurchaseOrder, SalesOrder
 from part.models import Part
 from stock.models import StockLocation
 
@@ -13,6 +13,7 @@ from stock.models import StockLocation
 bestellungen = PurchaseOrder.objects.filter(supplier__name__startswith="Nolani-Test ")
 b = bestellungen.count()
 bestellungen.delete()
+SalesOrder.objects.filter(customer__name__startswith="Nolani-Test ").delete()
 Company.objects.filter(name__startswith="Nolani-Test ").delete()
 teile = Part.objects.filter(name__startswith="Nolani-Test ")
 t = teile.count()

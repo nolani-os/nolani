@@ -43,6 +43,19 @@ GRUPPEN = [env.ref("base.group_user").id, env.ref("base.group_partner_manager").
 VERTRIEB = env.ref("sales_team.group_sale_salesman", raise_if_not_found=False)  # noqa: F821
 if VERTRIEB:
     GRUPPEN.append(VERTRIEB.id)
+# With OCA agreement_legal: "Agreement / User" — customer agreements from templates
+# (the assistant's create_agreement); without it the Agreements menu stays closed.
+VERTRAEGE = env.ref("agreement_legal.group_agreement_user", raise_if_not_found=False)  # noqa: F821
+if VERTRAEGE:
+    GRUPPEN.append(VERTRAEGE.id)
+# With Inventory, Invoicing and Purchase: "Inventory / User", "Invoicing / Billing" and
+# "Purchase / User" — the order process runs with the user's own rights from the quotation
+# to the posted invoice (availability, delivery state, invoice) and reorders what is
+# short. No accounting configuration, no admin rights.
+WEITERE = [g for g in (env.ref(x, raise_if_not_found=False)  # noqa: F821
+                       for x in ("stock.group_stock_user", "account.group_account_invoice",
+                                 "purchase.group_purchase_user")) if g]
+GRUPPEN.extend(g.id for g in WEITERE)
 vorlage = Users.search([("login", "=", "vorlage-neue-konten")], limit=1)
 if not vorlage:
     # Created active, archived afterwards: Odoo 18 refuses to create an archived user
@@ -64,6 +77,18 @@ if VERTRIEB:
     if alte:
         alte.write({"groups_id": [(4, VERTRIEB.id)]})
         print(f"ODOO Vertrieb für {len(alte)} bestehende Konten")
+if VERTRAEGE:
+    alte = Users.search([("oauth_uid", "!=", False), ("share", "=", False),
+                         ("groups_id", "not in", [VERTRAEGE.id])])
+    if alte:
+        alte.write({"groups_id": [(4, VERTRAEGE.id)]})
+        print(f"ODOO Verträge für {len(alte)} bestehende Konten")
+for gruppe in WEITERE:
+    alte = Users.search([("oauth_uid", "!=", False), ("share", "=", False),
+                         ("groups_id", "not in", [gruppe.id])])
+    if alte:
+        alte.write({"groups_id": [(4, gruppe.id)]})
+        print(f"ODOO {gruppe.full_name} für {len(alte)} bestehende Konten")
 # No stored picture on the template: Odoo copies it into every new account, so all of
 # them showed the template's initial ("V") instead of their own.
 if vorlage.partner_id.image_1920:

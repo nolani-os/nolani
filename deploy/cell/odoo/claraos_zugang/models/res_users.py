@@ -6,8 +6,9 @@ password is part of Odoo's session token (`_get_session_token_fields`), so that 
 open Odoo session of the user the moment the assistant first worked in Odoo. An API key
 leaves the password and the sessions alone.
 
-Callable over RPC by system administrators only (services/zellen_zugaenge._odoo in
-claraos-api, with the cell's admin login). Refuses portal users, inactive users and
+Callable over RPC by system administrators (a cell's admin login) and by members of the
+group `claraos_zugang.group_schluesselausgabe` — an ordinary service account that may issue
+these keys and nothing else (the home setup, services/zellen_zugaenge._odoo in claraos-api). Refuses portal users, inactive users and
 administrators. One key per user and name: an earlier one of the same name is removed.
 """
 from odoo import _, api, models
@@ -19,7 +20,8 @@ class ResUsers(models.Model):
 
     @api.model
     def claraos_assistent_schluessel(self, user_id, name):
-        if not self.env.user.has_group("base.group_system"):
+        if not (self.env.user.has_group("base.group_system")
+                or self.env.user.has_group("claraos_zugang.group_schluesselausgabe")):
             raise AccessError(_("Only administrators may issue assistant keys."))
         konto = self.sudo().with_context(active_test=False).browse(int(user_id)).exists()
         if not konto or not konto.active or konto.share:

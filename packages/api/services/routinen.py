@@ -61,10 +61,19 @@ LESEN: dict[str, frozenset[str]] = {
                             "read_document", "recent_documents"}),
     "routinen": frozenset({"list_routines"}),
     "peertube": frozenset({"search_videos", "recent_videos", "get_video"}),
-    "odoo": frozenset({"search_contacts", "search_records"}),
-    "inventree": frozenset({"search_parts"}),
-    "mautic": frozenset({"search_mautic_contacts"}),
+    "odoo": frozenset({"search_contacts", "search_records", "my_pipeline", "my_activities",
+                       "list_agreement_templates", "search_agreements", "expiring_agreements",
+                       "order_status", "preview_order_confirmation", "preview_invoice",
+                       "stock_shortages", "purchase_status", "preview_purchase_order",
+                       "preview_vendor_bill", "vendor_bill_status"}),
+    "inventree": frozenset({"search_parts", "list_purchase_orders", "part_suppliers", "check_buildable",
+                            "stock_history"}),
+    "mautic": frozenset({"search_mautic_contacts", "contact_activity", "segment_members", "email_stats",
+                         "list_campaigns", "form_submissions"}),
     "dienste": frozenset({"list_services"}),
+    "superset": frozenset({"list_dashboards", "dashboard_charts", "chart_data", "list_datasets", "run_sql"}),
+    "orangehrm": frozenset({"my_leave_balance", "who_is_out", "my_leave_requests", "search_employees",
+                            "attendance_status"}),
     "immich": frozenset({"search_photos", "list_albums", "list_people", "photo_statistics"}),
     "mastodon": frozenset({"get_timeline", "get_local_timeline", "get_notifications",
                            "my_account", "account_statuses", "search"}),
@@ -116,18 +125,30 @@ async def vorschlag_merken(lauf_id: str, modul: str, werkzeug: str, argumente: d
     return int(n or 1) - 1
 
 
-async def chat_vorschlag(username: str, modul: str, werkzeug: str, argumente: dict) -> tuple[str, int]:
-    """A tool call from the chat that needs the user's approval (`freigabe: true`).
-    Stored as a run without a routine; a bell notification leads to it."""
+async def chat_vorschlag(username: str, modul: str, werkzeug: str, argumente: dict, *,
+                         vorgang_id: str | None = None, frist: dt.datetime | None = None,
+                         vorschau: dict | None = None, grund: str | None = None) -> tuple[str, int]:
+    """A tool call that needs the user's approval (`freigabe: true`, or a binding step
+    of a business process). Stored as a run without a routine; a bell notification
+    leads to it. A process step carries its case, a deadline, the preview facts shown
+    on the approval card and the reason why it was not run automatically."""
     from database import user_tx
     eintrag = {"modul": modul, "werkzeug": werkzeug, "argumente": argumente, "status": "offen"}
+    if vorschau:
+        eintrag["vorschau"] = vorschau
+    if grund:
+        eintrag["grund"] = grund
     async with user_tx(username) as conn:
         lauf_id = str(await conn.fetchval(
-            """INSERT INTO claraos_routine_laeufe (routine_id, username, status, ergebnis, beendet, vorschlaege)
-               VALUES (NULL, $1, 'wartet', 'Aus dem Chat', NOW(), $2::jsonb) RETURNING id""",
-            username, json.dumps([eintrag])))
+            """INSERT INTO claraos_routine_laeufe
+               (routine_id, username, status, ergebnis, beendet, vorschlaege, vorgang_id, frist)
+               VALUES (NULL, $1, 'wartet', $3, NOW(), $2::jsonb, $4::uuid, $5) RETURNING id""",
+            username, json.dumps([eintrag]), "Aus einem Vorgang" if vorgang_id else "Aus dem Chat",
+            vorgang_id, frist))
+    ort = "„Vorgänge“" if vorgang_id else "„Routinen“"
     await melden(username, f"{ASSISTANT_NAME} wartet auf deine Freigabe",
-                 f"{werkzeug.replace('_', ' ')} ({modul}) — in „Routinen“ freigeben oder verwerfen.")
+                 f"{werkzeug.replace('_', ' ')} ({modul}) — in {ort} freigeben oder verwerfen.",
+                 app="clara-vorgaenge" if vorgang_id else "clara-routinen")
     return lauf_id, 0
 
 
@@ -198,22 +219,35 @@ async def ausfuehren(routine: dict) -> str:
 async def vorschlag_ausfuehren(username: str, lauf_id: str, index: int, freigeben: bool) -> dict:
     """Owner decision on one proposal: execute it (through the tool gateway, as the
     owner) or discard it."""
+    import auth
     from database import user_tx
+    from services import freigabe_ticket
+    # Claim the proposal under a row lock before anything runs: two quick clicks must
+    # not execute the same call twice.
     async with user_tx(username) as conn:
         row = await conn.fetchrow(
-            "SELECT vorschlaege FROM claraos_routine_laeufe WHERE id = $1::uuid", lauf_id)
-    if not row:
-        raise LookupError("Lauf nicht gefunden")
-    liste = row["vorschlaege"] if isinstance(row["vorschlaege"], list) else json.loads(row["vorschlaege"])
-    if not 0 <= index < len(liste) or liste[index].get("status") != "offen":
-        raise LookupError("Vorschlag nicht offen")
+            "SELECT vorschlaege, vorgang_id FROM claraos_routine_laeufe WHERE id = $1::uuid FOR UPDATE",
+            lauf_id)
+        if not row:
+            raise LookupError("Lauf nicht gefunden")
+        liste = row["vorschlaege"] if isinstance(row["vorschlaege"], list) else json.loads(row["vorschlaege"])
+        if not 0 <= index < len(liste) or liste[index].get("status") != "offen":
+            raise LookupError("Vorschlag nicht offen")
+        liste[index]["status"] = "in_arbeit"
+        await conn.execute("UPDATE claraos_routine_laeufe SET vorschlaege = $2::jsonb WHERE id = $1::uuid",
+                           lauf_id, json.dumps(liste))
+    vorgang_id = str(row["vorgang_id"]) if row["vorgang_id"] else None
     v = liste[index]
     if freigeben:
-        token = os.environ.get("CLARAOS_SERVICE_TOKEN", "")
-        async with httpx.AsyncClient(timeout=120) as c:
-            r = await c.post(f"http://127.0.0.1:8090/api/claraos/tools/call/{v['modul']}/{v['werkzeug']}",
-                             json=v.get("argumente") or {},
-                             headers={"X-ClaraOS-Service-Token": token, "X-Claraos-User": username})
+        argumente = v.get("argumente") or {}
+        kopf = auth.service_headers(username)
+        kopf[freigabe_ticket.KOPF] = freigabe_ticket.ausstellen(username, v["modul"], v["werkzeug"], argumente)
+        try:
+            async with httpx.AsyncClient(timeout=120) as c:
+                r = await c.post(f"http://127.0.0.1:8090/api/claraos/tools/call/{v['modul']}/{v['werkzeug']}",
+                                 json=argumente, headers=kopf)
+        except httpx.HTTPError as exc:
+            r = httpx.Response(502, json={"ok": False, "error": f"nicht erreichbar ({type(exc).__name__})"})
         try:
             antwort = r.json()
         except ValueError:
@@ -229,6 +263,9 @@ async def vorschlag_ausfuehren(username: str, lauf_id: str, index: int, freigebe
             """UPDATE claraos_routine_laeufe SET vorschlaege = $2::jsonb,
                status = CASE WHEN $3 THEN status ELSE 'erledigt' END WHERE id = $1::uuid""",
             lauf_id, json.dumps(liste), noch_offen)
+    if vorgang_id:
+        from services import vorgaenge
+        await vorgaenge.nach_entscheidung(username, vorgang_id, v, freigeben)
     return v
 
 

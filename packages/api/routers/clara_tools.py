@@ -399,6 +399,23 @@ async def call_tool(module: str, tool: str, request: Request) -> Any:
                         "hinweis": f"Nicht ausgeführt: In einer Routine ändert {ASSISTANT_NAME} nichts "
                                    "selbst. Der Nutzer gibt den Vorschlag in der App frei. "
                                    "Nicht erneut versuchen; in der Zusammenfassung erwähnen."}
+    elif spec.get("freigabe"):
+        # The same rule for every other machine caller (the home agent's tool bridge,
+        # a script with the service token): without a one-time ticket — issued only when
+        # the user approved by button or a business process acts inside a limit the
+        # user set — the call is stored as a proposal, not executed.
+        from services import freigabe_ticket, routinen
+        _wer = _trusted_caller(request)
+        if not freigabe_ticket.einloesen(request.headers.get(freigabe_ticket.KOPF), _wer or "",
+                                         module, tool, payload):
+            if not _wer:
+                raise HTTPException(status_code=403, detail="Dieses Werkzeug braucht die Freigabe eines Nutzers.")
+            lauf, idx = await routinen.chat_vorschlag(_wer, module, tool, payload)
+            logger.info("[clara-tools] approval proposal (service) %s/%s run=%s #%d", module, tool, lauf, idx)
+            return {"ok": True, "status": "wartet auf Freigabe",
+                    "hinweis": "Noch NICHT ausgeführt. Der Nutzer muss es in der App „Routinen“ "
+                               "unter „Wartet auf Freigabe“ freigeben (eine Meldung in der Glocke "
+                               "führt dorthin). Sag ihm das so; nicht erneut versuchen."}
     # Per-call audit line (INFO — silent at the default WARNING level; raise the
     # logger to INFO to trace which user drives which tool in multi-user setups).
     logger.info("[clara-tools] call %s/%s caller=%s per_user=%s",

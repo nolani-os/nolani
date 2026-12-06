@@ -6,15 +6,17 @@
 tools:
   - name: create_document
     description: |
-      Erzeugt ein NEUES Word-Dokument (.docx) aus Markdown im Nextcloud-Home
-      des aktuellen Nutzers und liefert {source, path, file_id} zurück.
+      Erzeugt ein NEUES Dokument aus Markdown im Nextcloud-Home des aktuellen
+      Nutzers — als Word-Dokument (.docx, Standard) oder fertiges PDF
+      (format: pdf) — und liefert {source, path, file_id} zurück.
       Markdown unterstützt Überschriften (H1-H6), Listen und Tabellen —
       KEINE Bilder. Nutze dies für "schreib mir einen Lebenslauf/Brief/
-      Bericht als Dokument". Danach IMMER claraos_action_open_in_viewer(
+      Bericht als Dokument/PDF". Danach IMMER claraos_action_open_in_viewer(
       path=<path>, source="nextcloud") aufrufen, damit der Nutzer das
       Dokument sofort sieht. Ein bereits GEÖFFNETES Dokument kannst du
       hiermit NICHT bearbeiten — erzeuge stattdessen ein neues Dokument
-      mit dem gewünschten Gesamtinhalt und öffne es.
+      mit dem gewünschten Gesamtinhalt und öffne es. Eine VORHANDENE Datei
+      nach PDF wandeln: convert_to_pdf.
     endpoint: "http://localhost:8090/api/claraos/office/create-document"
     method: POST
     auth: none
@@ -24,7 +26,7 @@ tools:
       properties:
         filename:
           type: string
-          description: "Dateiname ohne Pfad, z.B. 'Lebenslauf' — .docx wird ergänzt; bei Namenskonflikt entsteht automatisch Name-2.docx"
+          description: "Dateiname ohne Pfad, z.B. 'Lebenslauf' — die Endung wird ergänzt; bei Namenskonflikt entsteht automatisch Name-2.docx"
         folder:
           type: string
           description: "Zielordner im Nextcloud-Home (default 'Dokumente'); wird angelegt falls er fehlt"
@@ -34,4 +36,31 @@ tools:
         title:
           type: string
           description: "Optionaler Dokumenttitel — wird als H1 vorangestellt, falls das Markdown nicht schon mit einer beginnt"
+        format:
+          type: string
+          enum: [docx, pdf]
+          description: "docx (Standard, weiter bearbeitbar) oder pdf (fertig zum Versenden)"
       required: [filename, content_markdown]
+
+  - name: convert_to_pdf
+    description: |
+      Wandelt eine VORHANDENE Datei des Nutzers aus Nextcloud in ein PDF, das daneben
+      abgelegt wird (das Original bleibt). Möglich: docx, odt, xlsx, pptx, odp, html,
+      txt, md u. a. Nutze dies für "speichere/exportiere X als PDF" oder "mach aus
+      dem Angebot ein PDF". Den Pfad vorher mit files_search_files oder
+      files_list_directory ermitteln. Danach claraos_action_open_in_viewer(
+      path=<path>, source="nextcloud") aufrufen. Liefert {source, path, file_id, original}.
+    endpoint: "http://localhost:8090/api/claraos/office/convert-to-pdf"
+    method: POST
+    auth: none
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        path:
+          type: string
+          description: "Pfad der Datei im Nextcloud-Home, z.B. 'Dokumente/Angebot.docx'"
+        source:
+          type: string
+          description: "Dateiquelle, derzeit nur 'nextcloud' (Standard)"
+      required: [path]

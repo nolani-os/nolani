@@ -25,6 +25,7 @@ braucht() {
     teams|calls) an teams ;;
     browser)     an browser ;;
     medien)      an photos || an documents ;;
+    office)      an office ;;
     odoo)        an odoo ;;
     inventree)   an inventree ;;
     superset)    an superset ;;
@@ -65,6 +66,9 @@ aufraeumen() {
     docker compose exec -T -e PEERTUBE_ROOT_PASSWORD -e VIDEO_DOMAIN claraos-api \
       python3 - zelle-test < social_konto_weg.py 2>/dev/null | grep ^PEERTUBE_
   fi
+  # Open WebUI accounts of the test runs: left alone they pushed the real users off the
+  # first page of the user list (chat 503 for everyone)
+  docker compose exec -T claraos-api python3 - < owui_konto_weg.py 2>/dev/null | grep ^OWUI_
   # Clara's app accesses the cell created for the test account (services/zellen_zugaenge.py)
   docker compose exec -T clara-users-postgres psql -q -U clara -d clara_users \
     -c "DELETE FROM claraos_app_credentials WHERE username='zelle-test' AND account_name='Clara'" >/dev/null 2>&1
@@ -72,6 +76,13 @@ aufraeumen() {
   docker compose exec -T clara-users-postgres psql -q -U clara -d clara_users \
     -c "DELETE FROM claraos_routinen WHERE username='zelle-test'" \
     -c "DELETE FROM claraos_meldungen WHERE username='zelle-test'" >/dev/null 2>&1
+  # Business cases of the test account: cases (their log goes with them), inlets, limits
+  # and the proposals that waited for a decision.
+  docker compose exec -T clara-users-postgres psql -q -U clara -d clara_users \
+    -c "DELETE FROM claraos_routine_laeufe WHERE username='zelle-test' AND routine_id IS NULL" \
+    -c "DELETE FROM claraos_vorgaenge WHERE username='zelle-test'" \
+    -c "DELETE FROM claraos_ereignis_eingaenge WHERE username='zelle-test'" \
+    -c "DELETE FROM claraos_prozess_grenzen WHERE username='zelle-test'" >/dev/null 2>&1
   # Personal browser: containers, profile and network of the test account.
   an browser && docker compose exec -T claraos-api python3 -c "import asyncio; from services import zellen_browser as z; print('BROWSER_GELOESCHT', asyncio.run(z.remove('zelle-test')))" 2>/dev/null | grep ^BROWSER_
   docker compose exec -T -u www-data nextcloud php occ user:delete zelle-test >/dev/null 2>&1
@@ -110,7 +121,7 @@ im_browser() {   # im_browser <script> <output dir> [-e VAR …]
 
 rc=0
 echo "Apps dieser Zelle: Kern$(for a in $APPS; do printf ' + %s' "$a"; done)"
-for t in ${1:-login files planner post teams chat medien browser routinen social clara_apps odoo inventree superset mautic orangehrm}; do
+for t in ${1:-login files planner post teams chat medien browser routinen social clara_apps office odoo inventree superset mautic orangehrm}; do
   echo; echo "── ${t}_test ──"
   if ! braucht "$t"; then
     echo "  übersprungen — die App läuft in dieser Zelle nicht (setup.sh --apps)"
@@ -129,6 +140,9 @@ for t in ${1:-login files planner post teams chat medien browser routinen social
   elif [ "$t" = bedien ]; then
     # Operation check: click through every app like a user — screenshots to ./bedien/
     im_browser bedien_test.py bedien -e ZELLE_MAIL || rc=1
+  elif [ "$t" = office ]; then
+    # Clara's office tools through the gateway: document as PDF, file → PDF (needs Collabora)
+    docker compose exec -T claraos-api python3 - zelle-test < office_clara_test.py || rc=1
   elif [ "$t" = odoo ]; then
     # Odoo tile → login via the cell → backend as internal user — screenshots to ./odoo-test/
     # (NOT ./odoo: that is the image build context, im_browser empties its output dir)
@@ -136,6 +150,13 @@ for t in ${1:-login files planner post teams chat medien browser routinen social
     # Clara's Odoo tools through the gateway, as the brain calls them (needs the Odoo
     # account the browser test just created)
     docker compose exec -T claraos-api python3 - zelle-test < odoo_clara_test.py || rc=1
+    # A business case end to end: order event → quotation → confirmation waits for
+    # approval, or runs by itself inside the user's limit
+    docker compose exec -T claraos-api python3 - zelle-test < vorgang_test.py || rc=1
+    # The same from where a person stands: the app in the browser, an inlet set up in its
+    # form, approval by button, the case going on, Odoo's state afterwards
+    # — screenshots to ./vorgang-freigabe/
+    im_browser vorgang_freigabe_test.py vorgang-freigabe || rc=1
   elif [ "$t" = inventree ]; then
     # InvenTree tile → login via the cell → normal account of group nutzer → create a part
     im_browser inventree_test.py inventree-test -e CLARAOS_PRODUCT_NAME || rc=1
@@ -145,6 +166,8 @@ for t in ${1:-login files planner post teams chat medien browser routinen social
     # Superset tile → login via the cell → account with role Alpha, not Admin → create a
     # dashboard. Output NOT into ./superset: that is the image build context.
     im_browser superset_test.py superset-test || rc=1
+    # Clara's Superset tools through the gateway (needs the account the browser test created)
+    docker compose exec -T claraos-api python3 - zelle-test < superset_clara_test.py || rc=1
   elif [ "$t" = mautic ]; then
     # Mautic tile → SAML login via the cell → no user administration → create a contact
     im_browser mautic_test.py mautic-test || rc=1
@@ -156,6 +179,8 @@ for t in ${1:-login files planner post teams chat medien browser routinen social
     # OrangeHRM tile → OIDC via the cell → new employee, role ESS → self-service works.
     # Output NOT into ./orangehrm: that is the image build context.
     im_browser orangehrm_test.py orangehrm-test || rc=1
+    # Clara's OrangeHRM tools through the gateway (needs the employee the browser test created)
+    docker compose exec -T claraos-api python3 - zelle-test < orangehrm_clara_test.py || rc=1
   else
     ZELLE_TEST_PW=$ZELLE_PW python3 "${t}_test.py" "$DOM" zelle-test || rc=1
   fi

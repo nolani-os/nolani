@@ -60,8 +60,14 @@ MAIL_TLS_VERIFY = (_mail_raw == "true") if _mail_raw else tls_verify_enabled()
 _BODY_CHAR_LIMIT = 8000
 
 
+# A mail server with its own (self-signed) certificate: MAIL_TLS_CA names that
+# certificate as a PEM file, verification stays on and holds against exactly it.
+# Without it such a server can only be reached by switching verification off.
+MAIL_TLS_CA = os.environ.get("MAIL_TLS_CA", "").strip()
+
+
 def _ssl_ctx() -> ssl.SSLContext:
-    ctx = ssl.create_default_context(cafile=tls_ca_path())
+    ctx = ssl.create_default_context(cafile=MAIL_TLS_CA or tls_ca_path())
     if not MAIL_TLS_VERIFY:
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE

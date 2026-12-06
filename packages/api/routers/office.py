@@ -68,6 +68,20 @@ class _CreateBody(BaseModel):
     folder: str = "Dokumente"
     content_markdown: str
     title: str | None = None
+    # "save as PDF" — same renderer, other target format.
+    format: str = "docx"
+
+
+class _ConvertBody(BaseModel):
+    """Convert an existing file of the user's Nextcloud to PDF, next to the original."""
+    path: str
+    source: str = "nextcloud"
+
+
+# What Collabora converts to PDF for us. Markdown/plain text go through the HTML step.
+_CONVERTIBLE = {".docx", ".doc", ".odt", ".rtf", ".xlsx", ".xls", ".ods", ".csv",
+                ".pptx", ".ppt", ".odp", ".html", ".htm", ".txt", ".md"}
+_FORMATS = {"docx": ("PK", ".docx"), "pdf": ("%PDF", ".pdf")}
 
 
 def _caller(request: Request) -> str:
@@ -108,7 +122,7 @@ async def _per_user_creds(username: str) -> tuple[str, str]:
     return await _nc_credentials(username)
 
 
-def _sanitize_filename(raw: str, title: str | None) -> str:
+def _sanitize_filename(raw: str, title: str | None, ext: str = ".docx") -> str:
     name = unicodedata.normalize("NFC", (raw or "").strip())
     if "/" in name or "\\" in name:
         raise HTTPException(status_code=422, detail="filename darf keinen Pfad enthalten")
@@ -116,8 +130,12 @@ def _sanitize_filename(raw: str, title: str | None) -> str:
     if not name:
         name = _FORBIDDEN_FN_RE.sub("", (title or "").strip()).lstrip(".").strip() or "Dokument"
     name = name[:120]
-    if not name.lower().endswith(".docx"):
-        name += ".docx"
+    # "Bericht.docx" asked as PDF becomes "Bericht.pdf", not "Bericht.docx.pdf"
+    for other in (".docx", ".pdf"):
+        if other != ext and name.lower().endswith(other):
+            name = name[: -len(other)]
+    if not name.lower().endswith(ext):
+        name += ext
     return name
 
 
@@ -145,14 +163,13 @@ def _markdown_to_html(md_text: str, title: str | None) -> str:
     return _HTML_SHELL.format(body=body)
 
 
-async def _convert_html_to_docx(html: str) -> bytes:
-    url = f"{COLLABORA_CONVERT_URL}/cool/convert-to/docx"
+async def _convert(data: bytes, name: str, mime: str, target: str) -> bytes:
+    """Collabora convert-to: any office/HTML input → `target` (docx | pdf)."""
+    magic, _ = _FORMATS[target]
+    url = f"{COLLABORA_CONVERT_URL}/cool/convert-to/{target}"
     try:
         async with httpx.AsyncClient(timeout=_CONVERT_TIMEOUT) as client:
-            resp = await client.post(
-                url,
-                files={"data": ("input.html", html.encode("utf-8"), "text/html")},
-            )
+            resp = await client.post(url, files={"data": (name, data, mime)})
     except httpx.TimeoutException:
         raise HTTPException(status_code=504, detail="Collabora convert-to Timeout")
     except Exception as e:
@@ -160,13 +177,17 @@ async def _convert_html_to_docx(html: str) -> bytes:
             status_code=502,
             detail=f"Collabora nicht erreichbar — Dokumenterzeugung derzeit nicht möglich ({e})",
         )
-    if resp.status_code != 200 or not resp.content.startswith(b"PK"):
-        logger.warning("convert-to failed: %s %s", resp.status_code, resp.text[:200])
+    if resp.status_code != 200 or not resp.content.startswith(magic.encode()):
+        logger.warning("convert-to %s failed: %s %s", target, resp.status_code, resp.text[:200])
         raise HTTPException(
             status_code=502,
             detail=f"Collabora convert-to fehlgeschlagen (HTTP {resp.status_code})",
         )
     return resp.content
+
+
+async def _convert_html_to_docx(html: str) -> bytes:
+    return await _convert(html.encode("utf-8"), "input.html", "text/html", "docx")
 
 
 async def _ensure_folder(nc_user: str, nc_pass: str, folder: str) -> None:
@@ -202,7 +223,8 @@ async def _dedupe_name(nc_user: str, nc_pass: str, folder: str, filename: str) -
         }
     if filename.lower() not in existing:
         return filename
-    stem, ext = filename[:-5], ".docx"
+    stem, dot, ext = filename.rpartition(".")
+    stem, ext = (stem, dot + ext) if dot else (filename, "")
     for i in range(2, 50):
         candidate = f"{stem}-{i}{ext}"
         if candidate.lower() not in existing:
@@ -232,40 +254,99 @@ async def create_document(body: _CreateBody, request: Request) -> dict:
 
     if len(body.content_markdown.encode("utf-8")) > MAX_MARKDOWN_BYTES:
         raise HTTPException(status_code=413, detail="content_markdown zu groß (max 512 KB)")
-    filename = _sanitize_filename(body.filename, body.title)
+    target = (body.format or "docx").lower().lstrip(".")
+    if target not in _FORMATS:
+        raise HTTPException(status_code=422, detail="format muss docx oder pdf sein")
+    filename = _sanitize_filename(body.filename, body.title, _FORMATS[target][1])
     folder = _sanitize_folder(body.folder)
 
     nc_user, nc_pass = await _per_user_creds(caller)
 
     # Convert first, then write: no partial artifact if conversion fails.
     html = _markdown_to_html(body.content_markdown, body.title)
-    docx_bytes = await _convert_html_to_docx(html)
-    if len(docx_bytes) > MAX_FILE_SIZE:
-        raise HTTPException(status_code=413, detail="Erzeugtes Dokument zu groß (max 10 MB)")
+    out = await _convert(html.encode("utf-8"), "input.html", "text/html", target)
+    path = await _store(nc_user, nc_pass, folder, filename, out)
+    file_id = await _fetch_file_id(nc_user, nc_pass, path)
+    logger.info("office.create_document: %s → %s (%d bytes, id=%s)",
+                caller, path, len(out), file_id or "?")
+    return {
+        "source": "nextcloud",
+        "path": path,
+        "file_id": file_id,
+        "filename": path.rsplit("/", 1)[-1],
+        "format": target,
+        "resolved_user": caller,
+    }
 
+
+async def _store(nc_user: str, nc_pass: str, folder: str, filename: str, data: bytes) -> str:
+    """Upload `data` as a new file (never overwriting) → its path."""
+    if len(data) > MAX_FILE_SIZE:
+        raise HTTPException(status_code=413, detail="Erzeugtes Dokument zu groß (max 10 MB)")
     await _ensure_folder(nc_user, nc_pass, folder)
     filename = await _dedupe_name(nc_user, nc_pass, folder, filename)
-    path = f"{folder}/{filename}"
-
+    path = f"{folder}/{filename}" if folder else filename
     async with httpx.AsyncClient(timeout=30.0) as client:
         resp = await client.put(
             _webdav_url(nc_user, path),
             headers={**_auth_header(nc_user, nc_pass),
                      "Content-Type": "application/octet-stream"},
-            content=docx_bytes,
+            content=data,
         )
     if resp.status_code not in (200, 201, 204):
         raise HTTPException(
             status_code=502, detail=f"Nextcloud-Upload fehlgeschlagen ({resp.status_code})"
         )
+    return path
 
-    file_id = await _fetch_file_id(nc_user, nc_pass, path)
-    logger.info("office.create_document: %s → %s (%d bytes, id=%s)",
-                caller, path, len(docx_bytes), file_id or "?")
-    return {
-        "source": "nextcloud",
-        "path": path,
-        "file_id": file_id,
-        "filename": filename,
-        "resolved_user": caller,
-    }
+
+@router.post("/convert-to-pdf")
+async def convert_to_pdf(body: _ConvertBody, request: Request) -> dict:
+    """An existing office/text file of the caller → PDF next to it (the original stays).
+
+    "save as PDF" was impossible — documents could only be created as .docx.
+    Only the user's own Nextcloud (per-user WebDAV); Collabora does the rendering.
+    """
+    caller = _caller(request)
+    if (body.source or "nextcloud") != "nextcloud":
+        raise HTTPException(status_code=422, detail="Nur Dateien aus Nextcloud können gewandelt werden")
+    path = unicodedata.normalize("NFC", body.path.strip().strip("/"))
+    if not path:
+        raise HTTPException(status_code=422, detail="path fehlt")
+    folder, _, filename = path.rpartition("/")
+    stem, dot, ext = filename.rpartition(".")
+    ext = ("." + ext.lower()) if dot else ""
+    if ext not in _CONVERTIBLE:
+        raise HTTPException(status_code=422, detail=(
+            f"Dateityp {ext or '(ohne Endung)'} kann nicht nach PDF gewandelt werden — möglich: "
+            + ", ".join(sorted(_CONVERTIBLE))))
+    if ext == ".pdf":
+        raise HTTPException(status_code=422, detail="Die Datei ist schon ein PDF")
+
+    nc_user, nc_pass = await _per_user_creds(caller)
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        resp = await client.get(_webdav_url(nc_user, path), headers=_auth_header(nc_user, nc_pass))
+    if resp.status_code == 404:
+        raise HTTPException(status_code=404, detail=f"Datei nicht gefunden: {path}")
+    if resp.status_code != 200:
+        raise HTTPException(status_code=502, detail=f"Nextcloud-Download fehlgeschlagen ({resp.status_code})")
+    data = resp.content
+    if len(data) > MAX_FILE_SIZE:
+        raise HTTPException(status_code=413, detail="Datei zu groß (max 10 MB)")
+    if not data:
+        raise HTTPException(status_code=422, detail="Die Datei ist leer")
+    # A folder answers 200 with an HTML notice (lesson from the Files app) — refuse it.
+    if resp.headers.get("content-type", "").startswith("text/html") and ext not in (".html", ".htm"):
+        raise HTTPException(status_code=422, detail=f"{path} ist keine Datei")
+
+    name, mime = filename, "application/octet-stream"
+    if ext in (".md", ".txt"):
+        text = data.decode("utf-8", errors="replace")
+        html = _markdown_to_html(text if ext == ".md" else "```\n" + text + "\n```", None)
+        data, name, mime = html.encode("utf-8"), stem + ".html", "text/html"
+    pdf = await _convert(data, name, mime, "pdf")
+    out_path = await _store(nc_user, nc_pass, folder, stem + ".pdf", pdf)
+    file_id = await _fetch_file_id(nc_user, nc_pass, out_path)
+    logger.info("office.convert_to_pdf: %s %s → %s (%d bytes)", caller, path, out_path, len(pdf))
+    return {"source": "nextcloud", "path": out_path, "file_id": file_id,
+            "filename": out_path.rsplit("/", 1)[-1], "original": path, "resolved_user": caller}

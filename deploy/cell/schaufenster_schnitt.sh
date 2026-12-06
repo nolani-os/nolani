@@ -5,7 +5,9 @@
 #   screenshots  PNG → WebP (quality 82), the phone at half size
 #
 #   ./schaufenster_schnitt.sh <schaufenster-dir> <out-dir>
-# Needs ffmpeg (with libwebp) and python3. Speed-ups per video: FAKTOR_<name> (default 1).
+# Needs ffmpeg (with libwebp) and python3. Speed-ups per video: FAKTOR_<name> (default 1,
+# "-" in the name written as "_");
+# preview width: BREITE (default 960).
 set -euo pipefail
 IN=$1 OUT=$2
 mkdir -p "$OUT"
@@ -15,11 +17,11 @@ for v in "$IN"/video/*.webm; do
   [ -e "$v" ] || continue
   name=$(basename "$v" .webm)
   ab=$(vorlauf "$name")
-  faktor_var="FAKTOR_$name"; faktor=${!faktor_var:-1}
+  faktor_var="FAKTOR_${name//-/_}"; faktor=${!faktor_var:-1}  # nolani-business: FAKTOR_nolani_business
   ffmpeg -loglevel error -y -ss "$ab" -i "$v" -c:v libx264 -preset slow -crf 26 -pix_fmt yuv420p \
     -movflags +faststart -an "$OUT/$name.mp4"
   ffmpeg -loglevel error -y -ss "$ab" -i "$v" \
-    -vf "setpts=PTS/$faktor,fps=10,scale=960:-2:flags=lanczos" \
+    -vf "setpts=PTS/$faktor,fps=10,scale=${BREITE:-960}:-2:flags=lanczos" \
     -c:v libwebp_anim -quality 55 -compression_level 6 -loop 0 -an "$OUT/$name.webp"
   echo "$name: ab ${ab}s, Vorschau ×$faktor — $(du -h "$OUT/$name.mp4" | cut -f1) mp4, $(du -h "$OUT/$name.webp" | cut -f1) webp"
 done

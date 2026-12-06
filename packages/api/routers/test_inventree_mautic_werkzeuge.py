@@ -201,3 +201,158 @@ def test_inventree_zugang_per_admin_token_ohne_passwortwechsel(monkeypatch):
     # the old token of that name is revoked, and the password is never touched
     assert [r.url.path for r in app.anfragen if r.method == "DELETE"] == ["/api/user/tokens/3/"]
     assert not [r for r in app.anfragen if "set-password" in r.url.path]
+
+
+# ── purchasing/warehouse and marketing reads ─────────────────────────
+@pytest.fixture
+def inventree2():
+    return App({
+        ("GET", "/api/company/"): lambda r: {"results": [{"pk": 8, "name": "Sensor Supply Ltd"}]}
+        if r.url.params.get("is_supplier") else {"results": [{"pk": 9, "name": "Miller Sensors"}]},
+        ("GET", "/api/order/po/"): {"results": [{"pk": 12, "reference": "PO-0012", "status_text": "Placed",
+                                                 "supplier_detail": {"name": "Sensor Supply Ltd"},
+                                                 "target_date": "2020-01-01", "creation_date": "2026-11-01"}]},
+        ("GET", "/api/order/po-line/"): {"results": [{"part": 31, "quantity": 100, "received": 40, "purchase_price": "2.50",
+                                                      "part_detail": {"SKU": "TMP117-X", "part_detail": {"name": "Temperature sensor TMP117"}}}]},
+        ("GET", "/api/part/"): lambda r: {"results": [
+            {"pk": 77, "name": "Gateway", "assembly": True, "salable": True, "in_stock": 0},
+            {"pk": 78, "name": "Sensor", "assembly": False, "salable": False, "in_stock": 55}]
+            if r.url.params.get("search", "").lower() in ("", "g") else
+            [p for p in [{"pk": 77, "name": "Gateway", "assembly": True, "salable": True, "in_stock": 0},
+                         {"pk": 78, "name": "Sensor", "assembly": False, "salable": False, "in_stock": 55}]
+             if r.url.params.get("search", "").lower() in p["name"].lower()]},
+        ("GET", "/api/company/part/"): {"results": [{"pk": 31, "SKU": "TMP117-X", "pack_quantity": "1",
+                                                     "supplier_detail": {"name": "Sensor Supply Ltd"}}]},
+        ("GET", "/api/company/price-break/"): {"results": [{"quantity": 100, "price": "2.10", "price_currency": "EUR"},
+                                                           {"quantity": 1, "price": "2.50", "price_currency": "EUR"}]},
+        ("GET", "/api/bom/"): {"results": [{"sub_part": 78, "quantity": 2,
+                                            "sub_part_detail": {"name": "Sensor", "unallocated_stock": 55}}]},
+        ("GET", "/api/stock/track/"): {"results": [{"date": "2026-11-05T10:00:00Z", "label": "Stock added",
+                                                    "deltas": {"quantity": 55, "added": 50},
+                                                    "user_detail": {"username": "anna"}, "item": 900}]},
+        ("POST", "/api/order/so/"): {"pk": 40, "reference": "SO-0040"},
+        ("POST", "/api/order/so-line/"): {"pk": 1},
+    })
+
+
+def test_bestellungen_mit_positionen_und_ueberfaellig(monkeypatch, inventree2):
+    c = _client(monkeypatch, iw, inventree2)
+    r = c.post("/api/claraos/inventree/bestellungen", headers=TOKEN, json={"lieferant": "Sensor Supply Ltd"})
+    assert r.status_code == 200, r.text
+    b = r.json()["bestellungen"][0]
+    assert b["nummer"] == "PO-0012" and b["ueberfaellig"] is True and b["lieferant"] == "Sensor Supply Ltd"
+    assert b["positionen"] == [{"teil": "Temperature sensor TMP117", "bestellt": 100, "erhalten": 40, "preis": "2.50"}]
+    po = [a for a in inventree2.anfragen if a.url.path == "/api/order/po/"][0]
+    assert po.url.params["outstanding"] == "true" and po.url.params["supplier"] == "8"
+
+
+def test_lieferanten_mit_preisstaffel(monkeypatch, inventree2):
+    c = _client(monkeypatch, iw, inventree2)
+    r = c.post("/api/claraos/inventree/teile/lieferanten", headers=TOKEN, json={"teil": "Sensor"})
+    l = r.json()["lieferanten"][0]
+    assert l["lieferant"] == "Sensor Supply Ltd" and l["sku"] == "TMP117-X"
+    assert [p["ab_menge"] for p in l["preise"]] == [1, 100]          # sorted by quantity
+
+
+def test_baubarkeit_aus_stueckliste(monkeypatch, inventree2):
+    c = _client(monkeypatch, iw, inventree2)
+    r = c.post("/api/claraos/inventree/baubarkeit", headers=TOKEN, json={"teil": "Gateway", "menge": 10})
+    d = r.json()
+    assert d["baubar"] is True and d["maximal_baubar"] == 27 and d["fehlend"] == []
+    r = c.post("/api/claraos/inventree/baubarkeit", headers=TOKEN, json={"teil": "Gateway", "menge": 30})
+    d = r.json()
+    assert d["baubar"] is False and d["fehlend"][0]["fehlt"] == 5.0
+    r = c.post("/api/claraos/inventree/baubarkeit", headers=TOKEN, json={"teil": "Sensor"})
+    assert r.json()["baubar"] is None and "Stückliste" in r.json()["hinweis"]
+
+
+def test_historie(monkeypatch, inventree2):
+    c = _client(monkeypatch, iw, inventree2)
+    r = c.post("/api/claraos/inventree/teile/historie", headers=TOKEN, json={"teil": "Sensor"})
+    b = r.json()["bewegungen"][0]
+    assert b["zugang"] == 50 and b["von"] == "anna" and b["datum"] == "2026-11-05 10:00"
+
+
+def test_kundenauftrag_mit_deckung(monkeypatch, inventree2):
+    c = _client(monkeypatch, iw, inventree2)
+    r = c.post("/api/claraos/inventree/kundenauftrag", headers=TOKEN,
+               json={"kunde": "Miller Sensors", "referenz": "PO-4711", "positionen": [{"teil": "Gateway", "menge": 3, "preis": 149}]})
+    d = r.json()
+    assert d["angelegt"] is True and d["nummer"] == "SO-0040" and d["alles_gedeckt"] is False
+    assert inventree2.gesendet("POST", "/api/order/so/")[0] == {"customer": 9, "description": "", "customer_reference": "PO-4711"}
+    assert inventree2.gesendet("POST", "/api/order/so-line/")[0] == {"order": 40, "part": 77, "quantity": 3.0, "sale_price": 149.0}
+    r = c.post("/api/claraos/inventree/kundenauftrag", headers=TOKEN,
+               json={"kunde": "Miller Sensors", "positionen": [{"teil": "Sensor", "menge": 1}]})
+    assert r.json()["angelegt"] is False and "verkäuflich" in r.json()["hinweis"]
+
+
+@pytest.fixture
+def mautic2():
+    return App({
+        ("GET", "/api/contacts"): lambda r: {"total": 1, "contacts": {"4": {
+            "id": 4, "points": 3, "lastActive": "2026-11-08T09:30:00+00:00",
+            "fields": {"all": {"email": "anna@kunde.example", "firstname": "Anna"}}}}},
+        ("GET", "/api/contacts/4/activity"): {"total": 2, "events": [
+            {"timestamp": "2026-11-08T09:30:00+00:00", "eventLabel": "Email read", "event": "email.read",
+             "details": {"subject": "Willkommen"}},
+            {"timestamp": "2026-11-07T08:00:00+00:00", "eventLabel": "Page hit", "event": "page.hit",
+             "details": {"hit": {"url": "https://example.com/preise"}}}]},
+        ("GET", "/api/segments"): {"lists": {"3": {"id": 3, "name": "Messe 2026", "alias": "messe-2026", "isPublished": True}}},
+        ("GET", "/api/emails"): {"emails": {"21": {"id": 21, "name": "Willkommen", "subject": "Hallo", "isPublished": False,
+                                                   "sentCount": 40, "readCount": 10}}},
+        ("GET", "/api/emails/21"): {"email": {"id": 21, "name": "Willkommen", "subject": "Hallo", "isPublished": False,
+                                              "sentCount": 40, "readCount": 10, "lists": [{"name": "Messe 2026"}]}},
+        ("GET", "/api/campaigns"): {"campaigns": {"5": {"id": 5, "name": "Messe-Nachfass", "isPublished": False,
+                                                        "events": {"1": {}, "2": {}}, "lists": [{"name": "Messe 2026"}]}}},
+        ("GET", "/api/forms"): {"forms": {"7": {"id": 7, "name": "Kontaktformular"}}},
+        ("GET", "/api/forms/7/submissions"): {"submissions": [{"dateSubmitted": "2026-11-09T07:00:00+00:00",
+                                                               "lead": {"id": 4, "fields": {"all": {"email": "anna@kunde.example"}}},
+                                                               "results": {"message": {"value": "Bitte Angebot"}}}]},
+        ("POST", "/api/segments/3/contact/4/add"): {"success": 1},
+        ("POST", "/api/campaigns/5/contact/4/add"): {"success": 1},
+        ("POST", "/api/notes/new"): {"note": {"id": 11}},
+    })
+
+
+def test_mautic_kontakt_aktivitaet(monkeypatch, mautic2):
+    c = _client(monkeypatch, mw, mautic2)
+    r = c.post("/api/claraos/mautic/kontakte/aktivitaet", headers=ZUGANG, json={"kontakt": "anna@kunde.example"})
+    d = r.json()
+    assert d["email"] == "anna@kunde.example" and d["letzte_aktivitaet"] == "2026-11-08 09:30"
+    assert d["ereignisse"][0]["betreff"] == "Willkommen" and d["ereignisse"][1]["url"].endswith("/preise")
+
+
+def test_mautic_segment_mitglieder_und_email_statistik(monkeypatch, mautic2):
+    c = _client(monkeypatch, mw, mautic2)
+    r = c.post("/api/claraos/mautic/segmente/mitglieder", headers=ZUGANG, json={"segment": "Messe 2026"})
+    assert r.json()["gesamt"] == 1 and r.json()["mitglieder"][0]["email"] == "anna@kunde.example"
+    such = [a for a in mautic2.anfragen if a.url.path == "/api/contacts"][-1]
+    assert such.url.params["search"] == "segment:messe-2026"
+    r = c.post("/api/claraos/mautic/emails/statistik", headers=ZUGANG, json={"email": "Willkommen"})
+    e = r.json()["emails"][0]
+    assert e["gesendet"] == 40 and e["oeffnungsrate_prozent"] == 25.0 and e["segmente"] == ["Messe 2026"]
+
+
+def test_mautic_kampagnen_und_formulare(monkeypatch, mautic2):
+    c = _client(monkeypatch, mw, mautic2)
+    r = c.post("/api/claraos/mautic/kampagnen/liste", headers=ZUGANG, json={})
+    k = r.json()["kampagnen"][0]
+    assert k["veroeffentlicht"] is False and k["schritte"] == 2
+    r = c.post("/api/claraos/mautic/formulare/einsendungen", headers=ZUGANG, json={"formular": "Kontaktformular"})
+    e = r.json()["einsendungen"][0]
+    assert e["formular"] == "Kontaktformular" and e["kontakt"]["email"] == "anna@kunde.example"
+    assert e["antworten"] == {"message": "Bitte Angebot"}
+
+
+def test_mautic_aufnehmen_und_notiz(monkeypatch, mautic2):
+    c = _client(monkeypatch, mw, mautic2)
+    r = c.post("/api/claraos/mautic/segmente/aufnehmen", headers=ZUGANG,
+               json={"kontakt": "anna@kunde.example", "segment": "Messe 2026"})
+    assert r.json()["aufgenommen"] is True and mautic2.gesendet("POST", "/api/segments/3/contact/4/add")
+    r = c.post("/api/claraos/mautic/kampagnen/aufnehmen", headers=ZUGANG,
+               json={"kontakt": "anna@kunde.example", "kampagne": "Messe-Nachfass"})
+    assert r.json()["aufgenommen"] is True and "nicht veröffentlicht" in r.json()["hinweis"]
+    r = c.post("/api/claraos/mautic/kontakte/notiz", headers=ZUGANG,
+               json={"kontakt": "anna@kunde.example", "text": "Angerufen", "art": "call"})
+    assert r.json()["angelegt"] is True
+    assert mautic2.gesendet("POST", "/api/notes/new")[0] == {"lead": 4, "text": "Angerufen", "type": "call"}

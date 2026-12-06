@@ -41,6 +41,7 @@ ROUTERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("browser_ablage", ("router",)),  # browser downloads -> owner's Files, narrow per-user key
     ("routinen", ("router",)),        # recurring tasks for Clara via the external brain
     ("meldungen", ("router",)),       # notifications for the shell bell (no push service)
+    ("vorgaenge", ("router",)),       # business processes: cases, event inlets, limits
     ("terminal", ("router",)),
     ("impersonate", ("router",)),
     ("admin_view", ("router",)),
@@ -68,6 +69,8 @@ ROUTERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("odoo_lesen", ("router",)),  # cell: contacts, notes, opportunities (Clara's Odoo tools)
     ("inventree_werkzeuge", ("router",)),  # cell: parts, stock, purchase orders (Clara's InvenTree tools)
     ("mautic_werkzeuge", ("router",)),  # cell: contacts, segments, emails, campaigns (Clara's Mautic tools)
+    ("superset_werkzeuge", ("router",)),  # cell: dashboards, chart data, datasets, read-only SQL (Clara's Superset tools)
+    ("orangehrm_werkzeuge", ("router",)),  # cell: leave, attendance, directory (Clara's OrangeHRM tools)
     ("peertube_lesen", ("router",)),  # cell: find public videos (Clara's PeerTube tools)
     ("planner_kalender", ("router",)),
     ("post", ("router",)),

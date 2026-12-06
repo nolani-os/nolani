@@ -80,6 +80,14 @@ def _liste(antwort: dict, schluessel: str) -> list[dict]:
     return list(werte.values()) if isinstance(werte, dict) else list(werte)
 
 
+def _zahl(wert) -> int | None:
+    """Mautic sends counts as strings ("1") — the agent should compare numbers."""
+    try:
+        return int(wert)
+    except (TypeError, ValueError):
+        return None
+
+
 class Suche(BaseModel):
     suche: str = Field(default="", max_length=200)
     anzahl: int = Field(default=10, ge=1, le=50)
@@ -92,7 +100,7 @@ async def kontakte_suchen(body: Suche, request: Request) -> dict:
                           params={"search": body.suche, "limit": body.anzahl, "orderBy": "id",
                                   "orderByDir": "DESC", "minimal": "true"})
     treffer = [_kontakt_zeile(k) for k in _liste(antwort, "contacts")]
-    return {"anzahl": len(treffer), "gesamt": antwort.get("total"), "treffer": treffer}
+    return {"anzahl": len(treffer), "gesamt": _zahl(antwort.get("total")), "treffer": treffer}
 
 
 class NeuerKontakt(BaseModel):
@@ -254,3 +262,214 @@ async def kampagne_anlegen(body: Kampagne, request: Request) -> dict:
             "schritte": len(kampagne.get("events") or ereignisse),
             "status": "nicht veröffentlicht — startet erst, wenn du sie in Mautic veröffentlichst",
             **_link("campaign", kampagne["id"])}
+
+
+# ── what marketing looks at every day — activity, segments, email stats, forms ──
+
+async def _kontakt(request: Request, wer: str) -> tuple[dict | None, dict | None]:
+    """A contact by email (exact) or by name (unique match)."""
+    if "@" in wer:
+        k = await _kontakt_per_mail(request, wer)
+        return (k, None) if k else (None, {"hinweis": f"Kontakt „{wer}“ nicht gefunden."})
+    antwort = await _rufe(request, "GET", "/contacts", params={"search": wer, "limit": 10, "minimal": "true"})
+    treffer = _liste(antwort, "contacts")
+    if len(treffer) == 1:
+        return treffer[0], None
+    return None, {"hinweis": f"Kontakt „{wer}“ " + ("nicht gefunden." if not treffer else "ist nicht eindeutig — gib die E-Mail-Adresse an."),
+                  "kandidaten": [_kontakt_zeile(t).get("email") or _kontakt_zeile(t).get("name") for t in treffer]}
+
+
+class Kontakt(BaseModel):
+    kontakt: str = Field(min_length=1, max_length=200, description="email address or name")
+    anzahl: int = Field(default=20, ge=1, le=100)
+
+
+@router.post("/kontakte/aktivitaet")
+async def kontakt_aktivitaet(body: Kontakt, request: Request) -> dict:
+    """What a contact did: emails opened/clicked, pages visited, forms sent, points, notes."""
+    k, hinweis = await _kontakt(request, body.kontakt)
+    if hinweis:
+        return {"anzahl": 0, "ereignisse": [], **hinweis}
+    antwort = await _rufe(request, "GET", f"/contacts/{k['id']}/activity",
+                          params={"limit": body.anzahl, "order[0]": "timestamp", "order[1]": "DESC"})
+    ereignisse = []
+    for e in antwort.get("events") or []:
+        details = e.get("details") or {}
+        ereignisse.append({kk: v for kk, v in {
+            "zeit": str(e.get("timestamp") or "")[:16].replace("T", " ") or None,
+            "art": e.get("eventLabel") or e.get("eventType"), "typ": e.get("event"),
+            "betreff": details.get("subject") or (details.get("email") or {}).get("subject") if isinstance(details, dict) else None,
+            "url": details.get("url") or (details.get("hit") or {}).get("url") if isinstance(details, dict) else None,
+        }.items() if v not in (None, "")})
+    segmente = [s.get("name") for s in (k.get("lists") or [])] if isinstance(k.get("lists"), list) else None
+    return {**_kontakt_zeile(k), "letzte_aktivitaet": str(k.get("lastActive") or "")[:16].replace("T", " ") or None,
+            "segmente": segmente, "anzahl": len(ereignisse), "gesamt": _zahl(antwort.get("total")), "ereignisse": ereignisse}
+
+
+class SegmentName(BaseModel):
+    segment: str = Field(min_length=1, max_length=150)
+    anzahl: int = Field(default=20, ge=0, le=100, description="members to list (0 = count only)")
+
+
+@router.post("/segmente/mitglieder")
+async def segment_mitglieder(body: SegmentName, request: Request) -> dict:
+    """A segment's size and (some of) its members."""
+    seg, hinweis = await _segment(request, body.segment)
+    if hinweis:
+        return {"anzahl": 0, "mitglieder": [], **hinweis}
+    antwort = await _rufe(request, "GET", "/contacts",
+                          params={"search": f"segment:{seg.get('alias')}", "limit": max(body.anzahl, 1),
+                                  "minimal": "true", "orderBy": "last_active", "orderByDir": "DESC"})
+    mitglieder = [_kontakt_zeile(c) for c in _liste(antwort, "contacts")] if body.anzahl else []
+    return {"segment": seg.get("name"), "id": seg["id"], "gesamt": _zahl(antwort.get("total")),
+            "veroeffentlicht": seg.get("isPublished"), "anzahl": len(mitglieder), "mitglieder": mitglieder,
+            **_link("segment", seg["id"])}
+
+
+class EmailName(BaseModel):
+    email: str | None = Field(default=None, max_length=150, description="internal name; empty = the newest emails")
+    anzahl: int = Field(default=10, ge=1, le=50)
+
+
+def _email_zeile(m: dict) -> dict:
+    gesendet = m.get("sentCount") or 0
+    gelesen = m.get("readCount") or 0
+    return {k: v for k, v in {
+        "id": m["id"], "name": m.get("name"), "betreff": m.get("subject"),
+        "veroeffentlicht": m.get("isPublished"), "typ": m.get("emailType"),
+        "gesendet": gesendet, "gelesen": gelesen,
+        "oeffnungsrate_prozent": round(100 * gelesen / gesendet, 1) if gesendet else None,
+        "segmente": [s.get("name") for s in (m.get("lists") or [])] or None,
+        "zuletzt_geaendert": str(m.get("dateModified") or "")[:16].replace("T", " ") or None,
+    }.items() if v not in (None, "")} | _link("email", m["id"])
+
+
+@router.post("/emails/statistik")
+async def email_statistik(body: EmailName, request: Request) -> dict:
+    """Sent / read counts and open rate of one email or the newest ones."""
+    if body.email:
+        m, hinweis = await _email(request, body.email)
+        if hinweis:
+            return {"anzahl": 0, "emails": [], **hinweis}
+        voll = (await _rufe(request, "GET", f"/emails/{m['id']}")).get("email") or m
+        return {"anzahl": 1, "emails": [_email_zeile(voll)]}
+    antwort = await _rufe(request, "GET", "/emails", params={"limit": body.anzahl, "orderBy": "dateModified",
+                                                             "orderByDir": "DESC"})
+    emails = [_email_zeile(m) for m in _liste(antwort, "emails")]
+    return {"anzahl": len(emails), "emails": emails}
+
+
+class Kampagnen(BaseModel):
+    anzahl: int = Field(default=20, ge=1, le=50)
+
+
+@router.post("/kampagnen/liste")
+async def kampagnen_liste(body: Kampagnen, request: Request) -> dict:
+    """Campaigns with status (published or not), segments and number of steps."""
+    antwort = await _rufe(request, "GET", "/campaigns", params={"limit": body.anzahl, "orderBy": "dateModified",
+                                                                "orderByDir": "DESC"})
+    aus = []
+    for c in _liste(antwort, "campaigns"):
+        ereignisse = c.get("events") or {}
+        aus.append({k: v for k, v in {
+            "id": c["id"], "name": c.get("name"), "veroeffentlicht": c.get("isPublished"),
+            "segmente": [s.get("name") for s in (c.get("lists") or [])] or None,
+            "schritte": len(ereignisse) if hasattr(ereignisse, "__len__") else None,
+            "beschreibung": c.get("description") or None,
+        }.items() if v not in (None, "")} | _link("campaign", c["id"]))
+    return {"anzahl": len(aus), "kampagnen": aus}
+
+
+class Einsendungen(BaseModel):
+    formular: str | None = Field(default=None, max_length=150, description="form name; empty = all forms")
+    anzahl: int = Field(default=20, ge=1, le=100)
+
+
+@router.post("/formulare/einsendungen")
+async def formular_einsendungen(body: Einsendungen, request: Request) -> dict:
+    """Recent form submissions (who, when, which form, the answers)."""
+    antwort = await _rufe(request, "GET", "/forms", params={"limit": 50, "search": body.formular or ""})
+    formulare = _liste(antwort, "forms")
+    if body.formular:
+        genau = [f for f in formulare if (f.get("name") or "").strip().lower() == body.formular.strip().lower()]
+        formulare = genau or formulare
+        if len(formulare) != 1:
+            return {"anzahl": 0, "einsendungen": [],
+                    "hinweis": f"Formular „{body.formular}“ " + ("nicht gefunden." if not formulare else "ist nicht eindeutig."),
+                    "kandidaten": [f.get("name") for f in formulare]}
+    aus = []
+    for f in formulare[:10]:
+        subs = await _rufe(request, "GET", f"/forms/{f['id']}/submissions",
+                           params={"limit": body.anzahl, "orderBy": "s.date_submitted", "orderByDir": "DESC"})
+        for s in _liste(subs, "submissions"):
+            lead = s.get("lead") or {}
+            aus.append({k: v for k, v in {
+                "formular": f.get("name"), "zeit": str(s.get("dateSubmitted") or "")[:16].replace("T", " ") or None,
+                "kontakt": _kontakt_zeile(lead) if lead.get("id") else None,
+                "antworten": {k2: v2.get("value") if isinstance(v2, dict) else v2
+                              for k2, v2 in (s.get("results") or {}).items()} or None,
+            }.items() if v not in (None, "")})
+    aus.sort(key=lambda e: e.get("zeit") or "", reverse=True)
+    return {"anzahl": len(aus[: body.anzahl]), "einsendungen": aus[: body.anzahl]}
+
+
+class InSegment(BaseModel):
+    kontakt: str = Field(min_length=1, max_length=200, description="email address or name")
+    segment: str = Field(min_length=1, max_length=150)
+
+
+@router.post("/segmente/aufnehmen")
+async def in_segment(body: InSegment, request: Request) -> dict:
+    """Put an existing contact into a segment."""
+    k, hinweis = await _kontakt(request, body.kontakt)
+    if hinweis:
+        return {"aufgenommen": False, **hinweis}
+    seg, hinweis = await _segment(request, body.segment)
+    if hinweis:
+        return {"aufgenommen": False, **hinweis}
+    await _rufe(request, "POST", f"/segments/{seg['id']}/contact/{k['id']}/add")
+    return {"aufgenommen": True, "kontakt": _kontakt_zeile(k).get("email"), "segment": seg.get("name"),
+            **_link("segment", seg["id"])}
+
+
+class InKampagne(BaseModel):
+    kontakt: str = Field(min_length=1, max_length=200, description="email address or name")
+    kampagne: str = Field(min_length=1, max_length=150)
+
+
+@router.post("/kampagnen/aufnehmen")
+async def in_kampagne(body: InKampagne, request: Request) -> dict:
+    """Add an existing contact to a campaign (it acts only once the campaign is published)."""
+    k, hinweis = await _kontakt(request, body.kontakt)
+    if hinweis:
+        return {"aufgenommen": False, **hinweis}
+    antwort = await _rufe(request, "GET", "/campaigns", params={"search": body.kampagne, "limit": 10})
+    treffer = _liste(antwort, "campaigns")
+    genau = [t for t in treffer if (t.get("name") or "").strip().lower() == body.kampagne.strip().lower()]
+    if not (len(genau) == 1 or len(treffer) == 1):
+        return {"aufgenommen": False, "hinweis": f"Kampagne „{body.kampagne}“ " + ("nicht gefunden." if not treffer else "ist nicht eindeutig."),
+                "kandidaten": [t.get("name") for t in treffer]}
+    c = (genau or treffer)[0]
+    await _rufe(request, "POST", f"/campaigns/{c['id']}/contact/{k['id']}/add")
+    return {"aufgenommen": True, "kontakt": _kontakt_zeile(k).get("email"), "kampagne": c.get("name"),
+            "veroeffentlicht": c.get("isPublished"),
+            "hinweis": None if c.get("isPublished") else "Die Kampagne ist nicht veröffentlicht — sie startet erst nach dem Klick in Mautic.",
+            **_link("campaign", c["id"])}
+
+
+class KontaktNotiz(BaseModel):
+    kontakt: str = Field(min_length=1, max_length=200, description="email address or name")
+    text: str = Field(min_length=1, max_length=4000)
+    art: str = Field(default="general", pattern="^(general|email|call|meeting)$")
+
+
+@router.post("/kontakte/notiz")
+async def kontakt_notiz(body: KontaktNotiz, request: Request) -> dict:
+    """A note on a contact's timeline (general, email, call, meeting)."""
+    k, hinweis = await _kontakt(request, body.kontakt)
+    if hinweis:
+        return {"angelegt": False, **hinweis}
+    notiz = (await _rufe(request, "POST", "/notes/new",
+                         json={"lead": k["id"], "text": body.text, "type": body.art})).get("note") or {}
+    return {"angelegt": True, "id": notiz.get("id"), "kontakt": _kontakt_zeile(k).get("email"),
+            **_link("contact", k["id"])}

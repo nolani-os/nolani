@@ -95,5 +95,48 @@ pruefe(7, "unbekannter Lieferant: Hinweis statt Bestellung",
        s == 200 and antwort(d).get("angelegt") is False and "nicht gefunden" in antwort(d).get("hinweis", ""),
        f"HTTP {s} {str(d)[:200]}")
 
+# ── purchasing and warehouse — orders, suppliers, history, buildability, sales order ──
+s, d = werkzeug("list_purchase_orders", {"lieferant": LIEFERANT})
+liste = antwort(d) if s == 200 else {}
+meine = [b for b in liste.get("bestellungen", []) if b.get("nummer") == po.get("nummer")]
+pruefe(8, "list_purchase_orders: Entwurf beim Lieferanten mit Position 30",
+       s == 200 and len(meine) == 1 and meine[0].get("positionen", [{}])[0].get("bestellt") == 30,
+       f"HTTP {s} {str(d)[:300]}")
+s, d = werkzeug("part_suppliers", {"teil": TEIL})
+pruefe(9, "part_suppliers: der Lieferant steht am Teil", s == 200
+       and any(l.get("lieferant") == LIEFERANT for l in antwort(d).get("lieferanten", [])), f"HTTP {s} {str(d)[:300]}")
+s, d = werkzeug("stock_history", {"teil": TEIL})
+pruefe(10, "stock_history: Anlage und Wareneingang sichtbar", s == 200 and antwort(d).get("anzahl", 0) >= 2
+       and any((b.get("zugang") or 0) == 50 for b in antwort(d).get("bewegungen", [])), f"HTTP {s} {str(d)[:300]}")
+
+# An assembly (as the admin: BOM editing needs rights the test user may lack) with 2 sensors each
+GATEWAY = f"{MARKE} Gateway"
+sensor_pk = antwort(werkzeug("search_parts", {"suche": TEIL})[1]).get("treffer", [{}])[0].get("id")
+gw = als_admin("/api/part/", {"name": GATEWAY, "assembly": True, "salable": True, "component": False, "purchaseable": False})
+als_admin("/api/bom/", {"part": gw["pk"], "sub_part": sensor_pk, "quantity": 2})
+s, d = werkzeug("check_buildable", {"teil": GATEWAY, "menge": 10})
+b = antwort(d) if s == 200 else {}
+pruefe(11, "check_buildable: 10 Gateways aus 55 Sensoren baubar (max 27)",
+       s == 200 and b.get("baubar") is True and b.get("maximal_baubar") == 27 and not b.get("fehlend"),
+       f"HTTP {s} {str(d)[:300]}")
+s, d = werkzeug("check_buildable", {"teil": GATEWAY, "menge": 30})
+b = antwort(d) if s == 200 else {}
+pruefe(12, "…30 nicht: 5 Sensoren fehlen", s == 200 and b.get("baubar") is False
+       and b.get("fehlend", [{}])[0].get("fehlt") == 5, f"HTTP {s} {str(d)[:300]}")
+s, d = werkzeug("check_buildable", {"teil": TEIL})
+pruefe(13, "kein Baugruppe: Hinweis", s == 200 and antwort(d).get("baubar") is None
+       and "Stückliste" in antwort(d).get("hinweis", ""), f"HTTP {s} {str(d)[:300]}")
+
+KUNDE = als_admin("/api/company/", {"name": f"{MARKE} Kunde", "is_customer": True, "is_supplier": False})["name"]
+s, d = werkzeug("create_sales_order", {"kunde": KUNDE, "referenz": "PO-4711",
+                                       "positionen": [{"teil": GATEWAY, "menge": 3, "preis": 149}]})
+so = antwort(d) if s == 200 else {}
+pruefe(14, "create_sales_order: angelegt, Position nicht gedeckt (0 Gateways am Lager)",
+       s == 200 and so.get("angelegt") and so.get("alles_gedeckt") is False
+       and "/web/sales/sales-order/" in so.get("link", ""), f"HTTP {s} {str(d)[:300]}")
+s, d = werkzeug("create_sales_order", {"kunde": KUNDE, "positionen": [{"teil": TEIL, "menge": 1}]})
+pruefe(15, "nicht verkäufliches Teil: Hinweis statt Auftrag", s == 200 and antwort(d).get("angelegt") is False
+       and "verkäuflich" in antwort(d).get("hinweis", ""), f"HTTP {s} {str(d)[:300]}")
+
 print("\nINVENTREE-CLARA-TEST " + ("GRÜN" if ok else "ROT"))
 sys.exit(0 if ok else 1)

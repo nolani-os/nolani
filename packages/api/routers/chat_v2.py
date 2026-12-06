@@ -276,16 +276,25 @@ async def _webui_user_id(user: dict) -> str:
         return hit[1]
     if not OPENWEBUI_API_KEY:
         return ""
+    # Open WebUI pages its user list (30 per page, no "all"): read page after page
+    # until the address shows up or the list ends — the first page alone made every
+    # account beyond the 30th invisible, and each of their chats answered 503.
+    treffer = None
     async with httpx.AsyncClient(timeout=15) as c:
-        r = await c.get(f"{OPENWEBUI_URL.rstrip('/')}/api/v1/users/",
-                        headers={"Authorization": f"Bearer {OPENWEBUI_API_KEY}"})
-    if r.status_code != 200:
-        logger.warning("WebUI-Nutzerliste nicht lesbar: %s", r.status_code)
-        return ""
-    d = r.json()
-    konten = d.get("users", d) if isinstance(d, dict) else d
-    treffer = next((k for k in konten
-                    if (k.get("email") or "").strip().lower() == mail), None)
+        for seite in range(1, 101):
+            r = await c.get(f"{OPENWEBUI_URL.rstrip('/')}/api/v1/users/", params={"page": seite},
+                            headers={"Authorization": f"Bearer {OPENWEBUI_API_KEY}"})
+            if r.status_code != 200:
+                logger.warning("WebUI-Nutzerliste nicht lesbar: %s", r.status_code)
+                return ""
+            d = r.json()
+            konten = d.get("users", d) if isinstance(d, dict) else d
+            if not konten:
+                break
+            treffer = next((k for k in konten
+                            if (k.get("email") or "").strip().lower() == mail), None)
+            if treffer or len(konten) < 30:
+                break
     uid = str(treffer["id"]) if treffer else ""
     _webui_ids[mail] = (now + _WEBUI_ID_TTL, uid)
     return uid
@@ -1721,17 +1730,38 @@ async def _lauf_ausfuehren(lauf: _ServerLauf, body: dict, token: str) -> None:
     stream_timeout = httpx.Timeout(connect=10.0, read=900.0, write=60.0, pool=10.0)
     puffer = ""
     gesehene_entwuerfe: set[str] = set()
+    # The chat id stays with this proxy (context block, storing the answer). Open
+    # WebUI from v0.12 on wants to store the turn itself as soon as it sees a saved
+    # chat id, demands message ids for that and answers 409 without them — every
+    # turn of the shell came back empty. The shell keeps the history; WebUI only
+    # has to pass the turn on.
+    upstream_body = {k: v for k, v in body.items() if k != "chat_id"}
     try:
         async with httpx.AsyncClient(timeout=stream_timeout) as client:
             async with client.stream(
                 "POST",
                 f"{OPENWEBUI_URL.rstrip('/')}/api/chat/completions",
-                json=body,
+                json=upstream_body,
                 headers={
                     "Authorization": f"Bearer {token}",
                     "Accept": "text/event-stream",
                 },
             ) as resp:
+                if resp.status_code >= 400:
+                    # A refusal is a bare JSON body, not a stream. Passed through as
+                    # it was, it looked like an empty answer (five weeks unnoticed).
+                    roh = (await resp.aread()).decode(errors="replace")
+                    try:
+                        grund = str(json.loads(roh).get("detail") or roh)
+                    except (ValueError, AttributeError):
+                        grund = roh
+                    detail = f"HTTP {resp.status_code}: {grund}"[:300]
+                    logger.warning("chat v2: upstream refused the turn: %s", detail)
+                    lauf.antwort.fehler = detail
+                    lauf.senden(('data: {"error":"upstream_refused","detail":'
+                                 + json.dumps(detail) + "}\n\n").encode())
+                    lauf.senden(b"data: [DONE]\n\n")
+                    return
                 async for text in resp.aiter_text():
                     if not text:
                         continue

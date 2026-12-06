@@ -1,8 +1,8 @@
-# CELL ONLY — endpoints are the cell's internal names; never copy into the home tools directory.
-# Odoo (ERP/CRM) tools for Clara in a cell — only where the optional app `odoo` runs
-# (betriebsprofil.OPTIONAL_APPS drops this file otherwise).
-# Identity: always the CALLER's own Odoo account (`per_user`). The cell creates that
-# access on first use (services/zellen_zugaenge.py); calls run with exactly the rights
+# Odoo (ERP/CRM) tools for Clara — in a cell only where the optional app `odoo` runs
+# (betriebsprofil.OPTIONAL_APPS drops this file otherwise), and at home, where it
+# replaces the module's former lookup tools (modules/business-odoo/clara-tools.yaml).
+# Identity: always the CALLER's own Odoo account (`per_user`). The access is created
+# on first use (services/zellen_zugaenge.py); calls run with exactly the rights
 # the user has in Odoo — there is no shared account.
 # Reading tools are on the routine read list (services/routinen.LESEN); creating a
 # contact becomes a proposal in routines.
@@ -75,7 +75,30 @@ tools:
         plz: { type: string, maxLength: 20 }
         ort: { type: string, maxLength: 100 }
         notiz: { type: string, maxLength: 2000 }
+        bild_url: { type: string, maxLength: 2000, description: "public URL of a picture/logo (png, jpeg, webp, gif, max 5 MB) — set as the contact's image" }
       required: [name]
+
+  - name: set_contact_image
+    description: |
+      Set the picture of a contact or the logo of a company in the user's Odoo from a
+      PUBLIC image URL (png, jpeg, webp, gif, max 5 MB) — e.g. a logo found with
+      web_search. Use the direct image address, not the page that shows it. The answer
+      says `bild: true` or why it failed (`bild_hinweis`); then tell the user, do not
+      paste the URL into a note instead.
+    endpoint: "http://localhost:8090/api/claraos/odoo/kontakte/bild"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: odoo
+    credential_key: zugang
+    auth_scheme: "header:x-odoo-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        kontakt: { type: string, minLength: 1, maxLength: 200, description: "contact or company name" }
+        bild_url: { type: string, minLength: 8, maxLength: 2000 }
+      required: [kontakt, bild_url]
 
   - name: add_note
     description: |
@@ -122,3 +145,628 @@ tools:
         abschluss_bis: { type: string, pattern: "^\\d{4}-\\d{2}-\\d{2}$" }
         notiz: { type: string, maxLength: 2000 }
       required: [titel, kontakt]
+
+  # ── the salesperson's day — pipeline, activities, quotation ──
+  - name: my_pipeline
+    description: |
+      The user's open opportunities in Odoo CRM: per stage count and expected revenue,
+      plus each opportunity with stage, revenue, probability, next planned activity and
+      how many days it has been untouched. `ohne_aktivitaet_seit: 14` = only opportunities
+      with NO planned activity that nobody touched for 14 days (follow-up candidates).
+      Use it for "how is my pipeline", "what is going stale", "what should I follow up".
+      To show the pipeline use navigate_to odoo/pipeline.
+    endpoint: "http://localhost:8090/api/claraos/odoo/pipeline"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: odoo
+    credential_key: zugang
+    auth_scheme: "header:x-odoo-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        nur_meine: { type: boolean, default: true, description: "false = the whole team's pipeline (as far as the user may see it)" }
+        ohne_aktivitaet_seit: { type: integer, minimum: 0, maximum: 365, description: "days — only stale opportunities without a planned activity" }
+        anzahl: { type: integer, minimum: 1, maximum: 50, default: 20 }
+
+  - name: my_activities
+    description: |
+      The user's planned Odoo activities (calls, meetings, to-dos, emails) that are
+      overdue, due today or due within `bis_in_tagen` days — with the record they belong
+      to and a `link`. Use the `id` with complete_activity.
+    endpoint: "http://localhost:8090/api/claraos/odoo/aktivitaeten"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: odoo
+    credential_key: zugang
+    auth_scheme: "header:x-odoo-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        bis_in_tagen: { type: integer, minimum: 0, maximum: 90, default: 7 }
+        anzahl: { type: integer, minimum: 1, maximum: 100, default: 30 }
+
+  - name: schedule_activity
+    description: |
+      Plan an activity for the user in Odoo — a call, meeting, to-do or email with a due
+      date — on an opportunity (`chance` = its title) OR a contact/company (`kontakt`).
+      Appears in the record's history and the user's activity list. Use it for
+      "remind me to call X on Thursday", "plan a follow-up for the Miller opportunity".
+    endpoint: "http://localhost:8090/api/claraos/odoo/aktivitaet"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: odoo
+    credential_key: zugang
+    auth_scheme: "header:x-odoo-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        art: { type: string, enum: [anruf, termin, aufgabe, email], default: anruf }
+        zusammenfassung: { type: string, minLength: 1, maxLength: 200, description: "what to do, e.g. 'Call about the offer'" }
+        faellig_am: { type: string, pattern: "^\\d{4}-\\d{2}-\\d{2}$" }
+        chance: { type: string, maxLength: 200, description: "opportunity title (either this or kontakt)" }
+        kontakt: { type: string, maxLength: 200, description: "contact or company name" }
+        notiz: { type: string, maxLength: 2000 }
+      required: [zusammenfassung, faellig_am]
+
+  - name: complete_activity
+    description: |
+      Mark one of the user's Odoo activities as done (id from my_activities), optionally
+      with a short feedback that goes into the record's history.
+    endpoint: "http://localhost:8090/api/claraos/odoo/aktivitaet/erledigt"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: odoo
+    credential_key: zugang
+    auth_scheme: "header:x-odoo-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        id: { type: integer, minimum: 1 }
+        rueckmeldung: { type: string, maxLength: 2000 }
+      required: [id]
+
+  - name: update_opportunity
+    description: |
+      Change an opportunity in the user's Odoo CRM: move it to another stage (`stufe` =
+      stage name, e.g. Qualified / Proposition), update expected revenue, probability,
+      closing date or title. Won/lost is NOT done here — use close_opportunity. If the
+      stage name is not unique the answer lists the stages.
+    endpoint: "http://localhost:8090/api/claraos/odoo/verkaufschance/aendern"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: odoo
+    credential_key: zugang
+    auth_scheme: "header:x-odoo-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        chance: { type: string, minLength: 1, maxLength: 200, description: "opportunity title" }
+        stufe: { type: string, maxLength: 100 }
+        erwarteter_umsatz: { type: number, minimum: 0 }
+        wahrscheinlichkeit: { type: number, minimum: 0, maximum: 100 }
+        abschluss_bis: { type: string, pattern: "^\\d{4}-\\d{2}-\\d{2}$" }
+        neuer_titel: { type: string, minLength: 1, maxLength: 200 }
+      required: [chance]
+
+  - name: close_opportunity
+    description: |
+      Mark an opportunity WON or LOST in the user's Odoo CRM. This is final for the
+      pipeline, so it needs the user's approval: the call becomes a proposal the user
+      confirms by button in "Routinen" — tell the user that, do not retry.
+    endpoint: "http://localhost:8090/api/claraos/odoo/verkaufschance/abschliessen"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: odoo
+    credential_key: zugang
+    auth_scheme: "header:x-odoo-zugang"
+    freigabe: true
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        chance: { type: string, minLength: 1, maxLength: 200 }
+        ergebnis: { type: string, enum: [gewonnen, verloren] }
+        grund: { type: string, maxLength: 500, description: "why it was lost (optional)" }
+      required: [chance, ergebnis]
+
+  # ── Customer agreements (OCA agreement_legal) ──
+  - name: list_agreement_templates
+    description: |
+      The agreement templates in the user's Odoo (title, reference, type, notice days) —
+      choose one for create_agreement. Says so if the Agreements app is not installed.
+    endpoint: "http://localhost:8090/api/claraos/odoo/vertraege/vorlagen"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: odoo
+    credential_key: zugang
+    auth_scheme: "header:x-odoo-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        suche: { type: string, maxLength: 200 }
+
+  - name: search_agreements
+    description: |
+      Customer agreements (contracts) in the user's Odoo: title, reference, customer, type,
+      term (start/end, days until end), state (Entwurf/aktiv/beendet), stage, review date.
+      `suche` matches title, reference or customer. Every hit has a `link`.
+    endpoint: "http://localhost:8090/api/claraos/odoo/vertraege/suche"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: odoo
+    credential_key: zugang
+    auth_scheme: "header:x-odoo-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        suche: { type: string, maxLength: 200 }
+        kunde: { type: string, maxLength: 200 }
+        nur_aktive: { type: boolean, default: false }
+        anzahl: { type: integer, minimum: 1, maximum: 50, default: 20 }
+
+  - name: expiring_agreements
+    description: |
+      Agreements that end or are due for review within the next n days (default 90),
+      including already expired ones (`abgelaufen`). Use it for "which contracts run out",
+      "what do I have to renew or cancel" — and in routines.
+    endpoint: "http://localhost:8090/api/claraos/odoo/vertraege/auslaufend"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: odoo
+    credential_key: zugang
+    auth_scheme: "header:x-odoo-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        innerhalb_tagen: { type: integer, minimum: 0, maximum: 730, default: 90 }
+        anzahl: { type: integer, minimum: 1, maximum: 100, default: 30 }
+
+  - name: create_agreement
+    description: |
+      Create a customer agreement (contract) in the user's Odoo from a template
+      (list_agreement_templates), as a DRAFT with the template's sections and clauses:
+      customer, title, start/end date, notice period in days, optional note, and
+      optionally the products of a quotation (`angebot` = its number S000xx) as the
+      agreement's lines. Nothing is signed or sent — signing and activation stay the
+      user's click in Odoo. Returns reference, state and `link`.
+    endpoint: "http://localhost:8090/api/claraos/odoo/vertraege"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: odoo
+    credential_key: zugang
+    auth_scheme: "header:x-odoo-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        vorlage: { type: string, minLength: 1, maxLength: 200, description: "template title or reference" }
+        kunde: { type: string, minLength: 1, maxLength: 200 }
+        titel: { type: string, minLength: 1, maxLength: 200 }
+        beginn: { type: string, pattern: "^\\d{4}-\\d{2}-\\d{2}$" }
+        ende: { type: string, pattern: "^\\d{4}-\\d{2}-\\d{2}$" }
+        kuendigungsfrist_tage: { type: integer, minimum: 0, maximum: 730 }
+        angebot: { type: string, maxLength: 50, description: "quotation number whose lines become the agreement's products" }
+        notiz: { type: string, maxLength: 4000 }
+      required: [vorlage, kunde, titel]
+
+  - name: create_quotation
+    description: |
+      Create a quotation (sales order, DRAFT) in the user's Odoo for an existing customer
+      with product lines: `positionen` = [{produkt, menge, preis?}] — `produkt` is the
+      product name or internal reference as it exists in Odoo (find names with
+      search_records bereich=produkte); `preis` empty = list price. Optional: validity
+      date, link to an opportunity (`chance`), terms (`notiz`). Returns number (S000xx),
+      net and gross total and a `link`. NOTHING is sent or confirmed by this tool
+      (see send_quotation and confirm_order). Unknown products come back as `nicht_gefunden`; then ask the
+      user, never invent a product.
+    endpoint: "http://localhost:8090/api/claraos/odoo/angebot"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: odoo
+    credential_key: zugang
+    auth_scheme: "header:x-odoo-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        kontakt: { type: string, minLength: 1, maxLength: 200, description: "customer (contact or company)" }
+        positionen:
+          type: array
+          minItems: 1
+          maxItems: 30
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              produkt: { type: string, minLength: 1, maxLength: 200 }
+              menge: { type: number, exclusiveMinimum: 0, default: 1 }
+              preis: { type: number, minimum: 0 }
+            required: [produkt]
+        gueltig_bis: { type: string, pattern: "^\\d{4}-\\d{2}-\\d{2}$" }
+        chance: { type: string, maxLength: 200, description: "opportunity title to attach the quotation to" }
+        notiz: { type: string, maxLength: 4000 }
+      required: [kontakt, positionen]
+
+  # ── Order process (status, previews, binding steps) ──
+  - name: order_status
+    description: |
+      Where a quotation or sales order stands: state, net/gross total, its deliveries
+      (number, state, done date) and invoices (number, posted?, payment state, open
+      amount). Use it to see whether goods have shipped or an invoice is paid.
+    endpoint: "http://localhost:8090/api/claraos/odoo/auftrag/status"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: odoo
+    credential_key: zugang
+    auth_scheme: "header:x-odoo-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        auftrag: { type: string, minLength: 1, maxLength: 50, description: "quotation / order number as Odoo shows it, e.g. S00042" }
+      required: [auftrag]
+
+  - name: preview_order_confirmation
+    description: |
+      Facts about confirming a quotation, without changing anything: net amount
+      (`betrag`), lines with price and stock available, number of earlier confirmed
+      orders of this customer, and `sperren` — what speaks against confirming without a
+      human (new customer, discount, short stock, wrong state). Read it before
+      confirm_order and tell the user the `sperren` in plain words.
+    endpoint: "http://localhost:8090/api/claraos/odoo/auftrag/vorschau"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: odoo
+    credential_key: zugang
+    auth_scheme: "header:x-odoo-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        auftrag: { type: string, minLength: 1, maxLength: 50, description: "quotation / order number as Odoo shows it, e.g. S00042" }
+        bestaetigung_senden: { type: boolean, default: true, description: "mail the order confirmation to the customer" }
+      required: [auftrag]
+
+  - name: send_quotation
+    description: |
+      Mail a quotation to the customer with Odoo's own template and mark it as sent.
+      This is a statement to the outside: it is NOT executed on your word — the user
+      approves it by button first. Needs the customer's email address in Odoo.
+    endpoint: "http://localhost:8090/api/claraos/odoo/angebot/senden"
+    freigabe: true
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: odoo
+    credential_key: zugang
+    auth_scheme: "header:x-odoo-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        auftrag: { type: string, minLength: 1, maxLength: 50, description: "quotation / order number as Odoo shows it, e.g. S00042" }
+      required: [auftrag]
+
+  - name: confirm_order
+    description: |
+      Confirm a quotation: it becomes a binding sales order, Odoo creates the delivery,
+      and (unless `bestaetigung_senden` is false) the customer gets the order
+      confirmation by mail. Binding for the company: it is NOT executed on your word —
+      the user approves it by button, or a business process runs it inside the limit
+      the user set (known customer, no discount, stock available, amount below the
+      limit). Call it only for an order the customer actually placed.
+    endpoint: "http://localhost:8090/api/claraos/odoo/auftrag/bestaetigen"
+    freigabe: true
+    mandat:
+      grenze: auftrag_bestaetigen
+      vorschau: preview_order_confirmation
+      beschreibung: "Aufträge bis zu diesem Nettobetrag bestätigt der Assistent selbst — nur für Kunden mit früherem Auftrag, ohne Rabatt und bei vorhandenem Bestand."
+    beobachten:
+      werkzeug: order_status
+      argumente: { auftrag: "{auftrag}" }
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: odoo
+    credential_key: zugang
+    auth_scheme: "header:x-odoo-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        auftrag: { type: string, minLength: 1, maxLength: 50, description: "quotation / order number as Odoo shows it, e.g. S00042" }
+        bestaetigung_senden: { type: boolean, default: true, description: "mail the order confirmation to the customer" }
+      required: [auftrag]
+
+  - name: preview_invoice
+    description: |
+      Facts about invoicing a confirmed order, without changing anything: net amount to
+      invoice (`betrag`), per line ordered / delivered / to invoice, and `sperren` —
+      what speaks against invoicing without a human (partial delivery, nothing to
+      invoice, order not confirmed).
+    endpoint: "http://localhost:8090/api/claraos/odoo/rechnung/vorschau"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: odoo
+    credential_key: zugang
+    auth_scheme: "header:x-odoo-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        auftrag: { type: string, minLength: 1, maxLength: 50, description: "quotation / order number as Odoo shows it, e.g. S00042" }
+        senden: { type: boolean, default: true, description: "mail the posted invoice to the customer" }
+      required: [auftrag]
+
+  - name: invoice_order
+    description: |
+      Create the customer invoice for what a confirmed order has to be invoiced and POST
+      it (a posted invoice can only be corrected by a credit note). NOT executed on your
+      word — the user approves it by button, or a business process runs it inside the
+      limit the user set (fully delivered, amount below the limit). Unless `senden` is
+      false, the posted invoice is mailed to the customer with Odoo's template.
+    endpoint: "http://localhost:8090/api/claraos/odoo/rechnung/stellen"
+    freigabe: true
+    mandat:
+      grenze: rechnung_stellen
+      vorschau: preview_invoice
+      beschreibung: "Rechnungen bis zu diesem Nettobetrag stellt, bucht und versendet der Assistent selbst — nur bei vollständiger Lieferung."
+    beobachten:
+      werkzeug: order_status
+      argumente: { auftrag: "{auftrag}" }
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: odoo
+    credential_key: zugang
+    auth_scheme: "header:x-odoo-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        auftrag: { type: string, minLength: 1, maxLength: 50, description: "quotation / order number as Odoo shows it, e.g. S00042" }
+        senden: { type: boolean, default: true, description: "mail the posted invoice to the customer" }
+      required: [auftrag]
+
+  # ── Replenishment (shortages, purchase order draft, placing it) ──
+  - name: stock_shortages
+    description: |
+      Products that are below their reordering rule in Odoo: on hand, forecast, minimum
+      and maximum stock, the quantity Odoo suggests to order, and the supplier if one is
+      set. Use it for "what do we need to reorder?" and before proposing a purchase.
+    endpoint: "http://localhost:8090/api/claraos/odoo/lager/engpaesse"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: odoo
+    credential_key: zugang
+    auth_scheme: "header:x-odoo-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        anzahl: { type: integer, minimum: 1, maximum: 50, default: 20 }
+
+  - name: create_purchase_order
+    description: |
+      Create a purchase order as a DRAFT (request for quotation) in the user's Odoo:
+      `positionen` = [{produkt, menge, preis?}]; `preis` empty = the supplier's price in
+      Odoo. `lieferant` empty = the product's first supplier. `herkunft` = what caused it
+      (e.g. the sales order number that is short). Nothing is sent or ordered — placing it
+      is confirm_purchase_order. Unknown products come back as `nicht_gefunden`.
+    endpoint: "http://localhost:8090/api/claraos/odoo/bestellung"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: odoo
+    credential_key: zugang
+    auth_scheme: "header:x-odoo-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        positionen:
+          type: array
+          minItems: 1
+          maxItems: 30
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              produkt: { type: string, minLength: 1, maxLength: 200 }
+              menge: { type: number, exclusiveMinimum: 0 }
+              preis: { type: number, minimum: 0 }
+            required: [produkt, menge]
+        lieferant: { type: string, maxLength: 200, description: "supplier; empty = the product's first supplier" }
+        herkunft: { type: string, maxLength: 80, description: "what caused it, e.g. sales order S00042" }
+      required: [positionen]
+
+  - name: purchase_status
+    description: |
+      Where a purchase order stands: state, supplier, net amount, per line ordered and
+      received quantity, and its receipts. Use it to see whether ordered goods arrived.
+    endpoint: "http://localhost:8090/api/claraos/odoo/bestellung/status"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: odoo
+    credential_key: zugang
+    auth_scheme: "header:x-odoo-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        bestellung: { type: string, minLength: 1, maxLength: 50, description: "purchase order number as Odoo shows it, e.g. P00007" }
+        senden: { type: boolean, default: true, description: "mail the order to the supplier" }
+      required: [bestellung]
+
+  - name: preview_purchase_order
+    description: |
+      Facts about placing a draft purchase order, without changing anything: net amount
+      (`betrag`), supplier, lines with price, number of earlier orders with this supplier,
+      and `sperren` — what speaks against placing it without a human (new supplier, price
+      above the one stored in Odoo, no stored price, wrong state).
+    endpoint: "http://localhost:8090/api/claraos/odoo/bestellung/vorschau"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: odoo
+    credential_key: zugang
+    auth_scheme: "header:x-odoo-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        bestellung: { type: string, minLength: 1, maxLength: 50, description: "purchase order number as Odoo shows it, e.g. P00007" }
+        senden: { type: boolean, default: true, description: "mail the order to the supplier" }
+      required: [bestellung]
+
+  - name: confirm_purchase_order
+    description: |
+      Place a draft purchase order with the supplier: binding for the company, Odoo
+      creates the receipt, and (unless `senden` is false) the supplier gets the order by
+      mail. NOT executed on your word — the user approves it by button, or a business
+      process runs it inside the limit the user set (known supplier, stored price, amount
+      below the limit).
+    endpoint: "http://localhost:8090/api/claraos/odoo/bestellung/aufgeben"
+    freigabe: true
+    mandat:
+      grenze: bestellung_aufgeben
+      vorschau: preview_purchase_order
+      beschreibung: "Bestellungen bis zu diesem Nettobetrag gibt der Assistent selbst auf — nur bei Lieferanten mit früherer Bestellung und zum hinterlegten Preis."
+    beobachten:
+      werkzeug: purchase_status
+      argumente: { bestellung: "{bestellung}" }
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: odoo
+    credential_key: zugang
+    auth_scheme: "header:x-odoo-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        bestellung: { type: string, minLength: 1, maxLength: 50, description: "purchase order number as Odoo shows it, e.g. P00007" }
+        senden: { type: boolean, default: true, description: "mail the order to the supplier" }
+      required: [bestellung]
+
+  # ── Incoming invoice (bill from the purchase order, three-way match, posting) ──
+  - name: create_vendor_bill
+    description: |
+      Record a supplier's invoice as a DRAFT vendor bill in the user's Odoo, created from
+      the purchase order it belongs to (`bestellung`, e.g. P00007): Odoo takes over what
+      was received and is not billed yet, at the ordered price. `rechnungsnummer` = the
+      supplier's invoice number as printed, `rechnungsdatum` = YYYY-MM-DD. Nothing is
+      posted — that is post_vendor_bill. Returns `id` (needed for the other vendor-bill
+      tools). A number that is already recorded for this supplier is refused, and so is
+      an order with nothing to bill (goods not received yet). An invoice that names no
+      purchase order cannot be recorded this way — stop and say so.
+    endpoint: "http://localhost:8090/api/claraos/odoo/eingangsrechnung"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: odoo
+    credential_key: zugang
+    auth_scheme: "header:x-odoo-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        bestellung: { type: string, minLength: 1, maxLength: 50, description: "purchase order number as Odoo shows it, e.g. P00007" }
+        rechnungsnummer: { type: string, minLength: 1, maxLength: 80, description: "the supplier's invoice number as printed" }
+        rechnungsdatum: { type: string, pattern: "^\\d{4}-\\d{2}-\\d{2}$", description: "invoice date, YYYY-MM-DD" }
+      required: [bestellung, rechnungsnummer, rechnungsdatum]
+
+  - name: vendor_bill_status
+    description: |
+      Where a vendor bill stands: draft or posted, supplier, gross amount, what is still
+      open, due date and payment state. `rechnung` = the id from create_vendor_bill.
+    endpoint: "http://localhost:8090/api/claraos/odoo/eingangsrechnung/status"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: odoo
+    credential_key: zugang
+    auth_scheme: "header:x-odoo-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        rechnung: { type: string, pattern: "^\\d+$", maxLength: 12, description: "id of the bill, as create_vendor_bill returned it" }
+        betrag_laut_beleg: { type: number, minimum: 0, description: "gross total printed on the supplier's invoice" }
+      required: [rechnung]
+
+  - name: preview_vendor_bill
+    description: |
+      Order, receipt and bill side by side, without changing anything: net amount
+      (`betrag`), per line billed / ordered / received quantity and billed / ordered
+      price, and `sperren` — what speaks against posting without a human (more billed
+      than received or ordered, price differs from the order, gross total differs from
+      `betrag_laut_beleg`, invoice number or date missing, no order line behind a line).
+    endpoint: "http://localhost:8090/api/claraos/odoo/eingangsrechnung/vorschau"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: odoo
+    credential_key: zugang
+    auth_scheme: "header:x-odoo-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        rechnung: { type: string, pattern: "^\\d+$", maxLength: 12, description: "id of the bill, as create_vendor_bill returned it" }
+        betrag_laut_beleg: { type: number, minimum: 0, description: "gross total printed on the supplier's invoice" }
+      required: [rechnung]
+
+  - name: post_vendor_bill
+    description: |
+      Post a draft vendor bill: from then on the company owes the amount. Always pass
+      `betrag_laut_beleg` (the gross total printed on the supplier's invoice) — it is
+      compared with the bill. NOT executed on your word — the user approves it by button,
+      or a business process runs it inside the limit the user set (order, receipt and
+      bill agree, amount below the limit). Paying it is a separate step.
+    endpoint: "http://localhost:8090/api/claraos/odoo/eingangsrechnung/buchen"
+    freigabe: true
+    mandat:
+      grenze: eingangsrechnung_buchen
+      vorschau: preview_vendor_bill
+      beschreibung: "Eingangsrechnungen bis zu diesem Nettobetrag bucht der Assistent selbst — nur wenn Bestellung, Wareneingang und Rechnung in Menge, Preis und Betrag übereinstimmen."
+    beobachten:
+      werkzeug: vendor_bill_status
+      argumente: { rechnung: "{rechnung}" }
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: odoo
+    credential_key: zugang
+    auth_scheme: "header:x-odoo-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        rechnung: { type: string, pattern: "^\\d+$", maxLength: 12, description: "id of the bill, as create_vendor_bill returned it" }
+        betrag_laut_beleg: { type: number, minimum: 0, description: "gross total printed on the supplier's invoice" }
+      required: [rechnung, betrag_laut_beleg]

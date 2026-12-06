@@ -10,6 +10,10 @@ emps=$(q "SELECT GROUP_CONCAT(u.emp_number) FROM ohrm_user u WHERE $W")
 n=$(q "SELECT COUNT(*) FROM ohrm_user u WHERE $W")
 if [ "$n" != 0 ]; then
   q "DELETE i FROM ohrm_openid_user_identity i JOIN ohrm_user u ON u.id = i.user_id WHERE $W"
+  # what orangehrm_clara_test.py did as the account (punches, leave requests)
+  q "DELETE FROM ohrm_attendance_record WHERE employee_id IN ($emps)"
+  q "DELETE l FROM ohrm_leave l JOIN ohrm_leave_request r ON r.id = l.leave_request_id WHERE r.emp_number IN ($emps)"
+  q "DELETE FROM ohrm_leave_request WHERE emp_number IN ($emps)"
   q "DELETE u FROM ohrm_user u WHERE $W"
   q "DELETE FROM hs_hr_employee WHERE emp_number IN ($emps)"
 fi

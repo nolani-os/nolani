@@ -4,9 +4,11 @@ die Looks (Skins) der Shell.
 
 Im Playwright-Container:  python3 browser_schaufenster.py <domain> <user> <ausgabe> [kern|business]
 
-kern      (Zelle mit Gehirn, z. B. die Demo-Zelle): Bilder der Kern-Apps in verschiedenen Looks,
-          ein Bild je Look, Handy, Video „Looks wechseln“ und Video „Nolani bei der Arbeit“.
+kern      (Zelle mit Gehirn, z. B. die Demo-Zelle): Bilder der Kern-Apps im Haupt-Look (Bloom),
+          ein Bild je weiterem Look, Handy, Video „Looks wechseln“ und Video „Nolani bei der Arbeit“.
 business  (Zelle mit den Business-Apps): ein Bild je App und Video „Business-Apps öffnen“.
+vorgaenge (Zelle mit Odoo und den Business-Beispieldaten): die App „Cases“ mit einer Freigabekarte
+          und dem Protokoll nach der Freigabe.
 
 Ergebnis: screenshots/*.png, video/<name>.webm, szenen.json (Zeitmarken je Szene).
 """
@@ -31,8 +33,11 @@ LOOKS = [("clara-glass", "Glass", "dark"), ("bloom-light", "Bloom Light", "light
          ("meadow", "Meadow", "dark"), ("shore", "Shore", "dark"), ("orchard-dark", "Orchard", "dark"),
          ("bloom-dark", "Bloom", "dark")]
 THEMA = {s: t for s, _, t in LOOKS}
-# The looks the README pictures show (the dark ones)
-BILD_LOOKS = ["bloom-dark", "orchard-dark", "shore"]
+# Every example in the README is shown in this look.
+HAUPT = "bloom-dark"
+# The looks section shows what else a user can pick or build: a living photo, the corporate
+# template and a second desktop layout.
+BILD_LOOKS = ["shore", "corporate-medical", "orchard-dark"]
 NAME = {s: n for s, n, _ in LOOKS}
 
 
@@ -96,6 +101,19 @@ def nur(page, app_ids: tuple, maximiert: bool = True) -> None:
     page.wait_for_timeout(1500)
 
 
+def planer_aufgaben(page) -> None:
+    """Show the planner's task list. "My Day" is empty on a weekend: the demo tasks then
+    lie in the coming week (seed_demo.py)."""
+    for sel in ('nav button:has-text("Tasks"):visible', '[aria-label="Tasks"]:visible',
+                '[title="Tasks"]:visible'):
+        knopf = page.locator(sel)
+        if knopf.count():
+            knopf.first.click()
+            page.wait_for_timeout(3000)
+            return
+    print("  planner: no Tasks button found", flush=True)
+
+
 def alle_zu(page) -> None:
     page.evaluate("""() => { const s = window.__claraos.windows.getState();
         for (const w of Object.values(s.windows)) s.closeWindow(w.id); }""")
@@ -106,9 +124,11 @@ def begruessung_zu(page) -> None:
     """Dismiss the first-run greeting ("Hi, I'm Nolani!") — it covers a corner of every shot."""
     # dispatch_event, not click: with the start menu open its backdrop takes the pointer.
     try:
-        knopf = page.get_by_role("button", name="Later")
+        # Exact: a suggested follow-up question containing "later" is a button too, and a
+        # loose match clicked it — the take then showed a question nobody typed.
+        knopf = page.get_by_role("button", name="Later", exact=True)
         if not knopf.count():
-            knopf = page.locator("text=Later")
+            knopf = page.get_by_text("Later", exact=True)
         if knopf.count() and knopf.first.is_visible():
             knopf.first.dispatch_event("click")
             page.wait_for_timeout(800)
@@ -247,15 +267,18 @@ def kern(b) -> None:
         page.goto(f"{SHELL}/?app=planner", wait_until="domcontentloaded")
         page.wait_for_timeout(9000)
         nur(page, ("planner",), maximiert=False)
+        planer_aufgaben(page)
         foto(page, f"look-{skin}")
-    for name, app, skin in [("planner", "planner", "orchard-dark"), ("files", "files", "bloom-dark")]:
-        look(page, skin)
+    look(page, HAUPT)
+    for name, app in [("planner", "planner"), ("files", "files")]:
+        alle_zu(page)
         page.goto(f"{SHELL}/?app={app}", wait_until="domcontentloaded")
         page.wait_for_timeout(11000)
         nur(page, (app,))
+        if app == "planner":
+            planer_aufgaben(page)
         foto(page, name)
     # The "Recipes" table collection (seed_demo.py) in the knowledge app.
-    look(page, "bloom-dark")
     page.goto(f"{SHELL}/?app=knowledge", wait_until="domcontentloaded")
     page.wait_for_timeout(10000)
     nur(page, ("knowledge",))
@@ -266,7 +289,6 @@ def kern(b) -> None:
     except Exception as e:  # noqa: BLE001 — a missing shot must not end the take
         print(f"  knowledge table not shot: {type(e).__name__}", flush=True)
     # The demo team (seed_teams.py), General channel open.
-    look(page, "orchard-dark")
     page.goto(f"{SHELL}/?app=teams-workspace", wait_until="domcontentloaded")
     page.wait_for_timeout(10000)
     nur(page, ("teams-workspace", "teams"))
@@ -282,7 +304,7 @@ def kern(b) -> None:
         foto(page, "teams")
     except Exception as e:  # noqa: BLE001
         print(f"  teams channel not shot: {type(e).__name__}", flush=True)
-    look(page, "shore", neu_laden=False)
+    look(page, HAUPT, neu_laden=False)
     staat = ctx.storage_state()
     ctx.close()
 
@@ -296,6 +318,7 @@ def kern(b) -> None:
     m.screenshot(path=f"{OUT}/screenshots/mobile-home.png")
     m.goto(f"{SHELL}/?app=planner", wait_until="domcontentloaded")
     m.wait_for_timeout(10000)
+    planer_aufgaben(m)
     m.screenshot(path=f"{OUT}/screenshots/mobile-planner.png")
     mctx.close()
 
@@ -307,14 +330,16 @@ def kern(b) -> None:
     v_start = time.time()  # the recording starts with the page
     v.goto(SHELL + "/", wait_until="domcontentloaded")
     v.wait_for_timeout(3000)
-    look(v, "orchard-dark")
+    look(v, HAUPT)
     begruessung_zu(v)
     alle_zu(v)
     v.goto(f"{SHELL}/?app=planner", wait_until="domcontentloaded")
     v.wait_for_timeout(9000)
     nur(v, ("planner",), maximiert=False)
+    planer_aufgaben(v)
     t0 = time.time()
-    for skin in ("bloom-dark", "shore", "orchard-dark"):
+    v.wait_for_timeout(2500)  # the starting look stays in view before the first switch
+    for skin in (*BILD_LOOKS, HAUPT):
         panel = v.locator('[data-shell-part="quick-settings"]')
         try:
             v.locator('[data-tour="tray-quick-settings"]:visible').first.click(timeout=8000)
@@ -335,7 +360,7 @@ def kern(b) -> None:
     bericht["vorlauf_s_looks"] = round(t0 - v_start, 1)  # cut this off the front
     video_ablegen(vctx, v, "looks")
 
-    # ── 4. Video: Nolani at work (Shore) ──────────────────────────────────────
+    # ── 4. Video: Nolani at work ──────────────────────────────────────────────
     vctx = b.new_context(viewport=GROESSE, locale="en-US", timezone_id="Europe/Berlin",
                          storage_state=staat, record_video_dir=f"{OUT}/video/roh",
                          record_video_size=GROESSE)
@@ -343,7 +368,7 @@ def kern(b) -> None:
     v_start = time.time()  # the recording starts with the page
     v.goto(SHELL + "/", wait_until="domcontentloaded")
     v.wait_for_timeout(3000)
-    look(v, "shore")
+    look(v, HAUPT)
     alle_zu(v)
     begruessung_zu(v)
     t0 = time.time()
@@ -376,9 +401,9 @@ def kern(b) -> None:
     video_ablegen(vctx, v, "agent")
 
 
-BUSINESS = [("odoo", "Odoo", "orchard-dark"), ("inventree", "InvenTree", "bloom-dark"),
-            ("superset", "Superset", "shore"), ("mautic", "Mautic", "bloom-dark"),
-            ("orangehrm", "OrangeHRM", "orchard-dark")]
+BUSINESS = [("odoo", "Odoo", HAUPT), ("inventree", "InvenTree", HAUPT),
+            ("superset", "Superset", HAUPT), ("mautic", "Mautic", HAUPT),
+            ("orangehrm", "OrangeHRM", HAUPT)]
 # The login button of apps that show their own login page first (one click, no password).
 ANMELDEKNOPF = {"odoo": "a[href*='/application/o/authorize/']",
                 "inventree": "button:has-text('{0}'), a:has-text('{0}')".format(
@@ -430,6 +455,7 @@ def business(b) -> None:
     # Stills: one app per shot, maximized, each in a look, on a page with demo data.
     for app, _, skin in BUSINESS:
         look(page, skin)
+        alle_zu(page)
         page.goto(f"{SHELL}/?app={app}", wait_until="domcontentloaded")
         app_bereit(page, f"https://{app}.{DOM}")
         page.wait_for_timeout(3000)
@@ -450,9 +476,34 @@ def business(b) -> None:
                 frame = app_frame(page, app)
                 frame.goto(f"https://{app}.{DOM}{BILDSEITE[app]}", wait_until="domcontentloaded",
                            timeout=30000)
+        if app == "odoo":
+            # Show the invented companies of seed_business.sh only: a cell that is in use
+            # also holds its users' own contacts. Odoo's contact search matches the email.
+            # The web client renders late and drops what is typed before that, so wait for
+            # the cards and check that the search became a facet.
+            for versuch in range(3):
+                try:
+                    rahmen = app_frame(page, app)
+                    rahmen.wait_for_selector(".o_kanban_record", timeout=20000)
+                    page.wait_for_timeout(3000)
+                    feld = rahmen.locator("input.o_searchview_input")
+                    feld.click(timeout=10000)
+                    feld.fill("")
+                    feld.type(".example", delay=60)
+                    page.wait_for_timeout(1500)
+                    feld.press("Enter")
+                    page.wait_for_timeout(3000)
+                    if rahmen.locator(".o_searchview_facet").count():
+                        print(f"  odoo search: facet set (attempt {versuch + 1})", flush=True)
+                        break
+                    feld.press("Escape")
+                except Exception as e:  # noqa: BLE001
+                    print(f"  odoo search: {type(e).__name__}", flush=True)
+            else:
+                print("  odoo search: NOT filtered", flush=True)
         page.wait_for_timeout(6000)
         foto(page, f"business-{app}")
-    look(page, "orchard-dark", neu_laden=False)
+    look(page, HAUPT, neu_laden=False)
     staat = ctx.storage_state()
     ctx.close()
 
@@ -508,7 +559,7 @@ def nolani_business(b) -> None:
             page.wait_for_timeout(15000)
         print(f"  {app} signed in again after {versuch + 1} attempt(s)", flush=True)
     alle_zu(page)
-    look(page, "orchard-dark", neu_laden=False)
+    look(page, HAUPT, neu_laden=False)
     staat = ctx.storage_state()
     ctx.close()
 
@@ -521,7 +572,7 @@ def nolani_business(b) -> None:
     v.wait_for_timeout(3000)
     # A dark look: in Bloom Light and Orchard Light the chat bubbles are hard to read
     # (grey text on grey) — to be fixed in the skins.
-    look(v, "orchard-dark")
+    look(v, HAUPT)
     alle_zu(v)
     begruessung_zu(v)
     t0 = time.time()
@@ -557,9 +608,102 @@ def nolani_business(b) -> None:
     video_ablegen(vctx, v, "nolani-business")
 
 
+CASE_TASK = """A customer ordered by e-mail. Work like this:
+1. A colleague forwarded the order; the customer's address stands in the text after "Customer:". Find the customer by that address (search_contacts). If the contact belongs to a company, the company is the customer. None or several: STAND: klärung.
+2. Match every ordered line to a product (search_records bereich=produkte).
+3. Create the quotation (create_quotation), list prices.
+4. Read the facts with preview_order_confirmation.
+5. Call confirm_order for the quotation.
+6. If the order is confirmed: answer in English with order number, customer, net amount and the delivery state (order_status). Then STAND: wartet."""
+
+
+def meldungen_zu(page) -> None:
+    """Close the notification toasts in the corner: the still shows the app."""
+    for _ in range(6):
+        zu = page.locator("button[class*='toastClose']")
+        if not zu.count():
+            break
+        try:
+            zu.first.click(timeout=2000)
+        except Exception:  # noqa: BLE001
+            break
+        page.wait_for_timeout(400)
+    page.wait_for_timeout(1200)
+
+
+def vorgaenge(b) -> None:
+    """Stills of the Cases app: an order that arrived by mail waits for approval, and the
+    case's log after the click. Needs the business demo data (seed_business.sh) and Odoo."""
+    api = f"{SHELL}/api/claraos/vorgaenge"
+    ctx = b.new_context(viewport=GROESSE, locale="en-US", timezone_id="Europe/Berlin")
+    page = ctx.new_page()
+    anmelden(page)
+    page.wait_for_timeout(6000)
+    begruessung_zu(page)
+    # English for everything the server writes to this account (approval reasons, the
+    # assistant's summaries, notifications) — the browser language alone covers the app only.
+    r = page.request.put(f"{SHELL}/api/claraos/settings/region-formats", data={"uiLanguage": "en"})
+    print(f"  language en: {r.status}", flush=True)
+    look(page, HAUPT)
+    app_anmelden(page, "odoo")          # the Odoo account the assistant's tools act with
+    # nothing unread from earlier runs may start a case of its own
+    alt = page.request.get(f"{SHELL}/api/claraos/post/messages?unread=true&threads=false&limit=200").json()
+    ids = [m["id"] for m in (alt.get("messages") or []) if m.get("id")]
+    if ids:
+        page.request.post(f"{SHELL}/api/claraos/post/set", data={"ids": ids, "add_keywords": ["$seen"]})
+    eingang = page.request.post(f"{api}/eingaenge", data={
+        "name": "Orders by mail", "auftrag": CASE_TASK, "module": ["odoo"], "postfach": "INBOX"}).json()
+    ident = page.request.get(f"{SHELL}/api/claraos/post/identities").json()["identities"][0]
+    betreff = "Order: 2 ESP32 gateways for Kestrel Engineering"
+    page.request.post(f"{SHELL}/api/claraos/post/send", data={
+        "identity_id": ident["id"], "to": [{"email": ident["email"]}], "subject": betreff, "delay_s": 0,
+        "text": "Forwarded order.\nCustomer: lea.hoffmann@kestrel.example\n\nHello, please send us 2 ESP32 "
+                "gateways (GW-ESP32). Regards, Lea Hoffmann, Kestrel Engineering"})
+    try:
+        vid, t0 = None, time.time()
+        while not vid and time.time() - t0 < 420:        # the inlet reads its folder every two minutes
+            page.wait_for_timeout(8000)
+            vid = next((x["id"] for x in page.request.get(api).json() if x.get("titel") == betreff), None)
+        if not vid:
+            raise SystemExit("no case from the mail")
+
+        def stand() -> dict:
+            return page.request.get(f"{api}/{vid}").json()
+
+        t0 = time.time()
+        while stand().get("status") in ("neu", "laeuft") and time.time() - t0 < 300:
+            page.wait_for_timeout(5000)
+        page.goto(f"{SHELL}/?app=clara-vorgaenge", wait_until="domcontentloaded")
+        page.wait_for_selector("h2:has-text('Cases')", timeout=60000)
+        nur(page, ("clara-vorgaenge",))
+        knopf = page.get_by_role("button", name="Approve", exact=True)
+        knopf.first.wait_for(timeout=60000)
+        meldungen_zu(page)
+        foto(page, "cases-approval")
+        knopf.first.click()
+        t0 = time.time()
+        while time.time() - t0 < 300:                    # executed, then the case goes on and rests again
+            page.wait_for_timeout(5000)
+            v = stand()
+            mensch = [x["id"] for x in v.get("schritte", []) if x["akteur"] == "mensch"]
+            if mensch and v.get("status") not in ("neu", "laeuft") and any(
+                    x["id"] > mensch[-1] and x["akteur"] == "assistent" for x in v["schritte"]):
+                break
+        page.wait_for_timeout(11000)                     # the app refreshes every 10 s
+        page.locator(f"button:has(strong:text-is('{betreff}'))").first.click()
+        page.wait_for_timeout(8000)
+        meldungen_zu(page)
+        foto(page, "cases-log")
+        bericht["vorgang"] = {"status": stand().get("status"), "referenzen": stand().get("referenzen")}
+        print(f"  cases: {bericht['vorgang']}", flush=True)
+    finally:
+        page.request.delete(f"{api}/eingaenge/{eingang['id']}")
+    ctx.close()
+
+
 with sync_playwright() as p:
     browser = p.chromium.launch(channel="chrome")
-    {"business": business, "nolani-business": nolani_business}.get(TEIL, kern)(browser)
+    {"business": business, "nolani-business": nolani_business, "vorgaenge": vorgaenge}.get(TEIL, kern)(browser)
     browser.close()
 shutil.rmtree(f"{OUT}/video/roh", ignore_errors=True)
 json.dump(bericht, open(f"{OUT}/szenen.json", "w"), ensure_ascii=False, indent=1)

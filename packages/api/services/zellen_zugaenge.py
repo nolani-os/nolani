@@ -17,8 +17,10 @@ Rules:
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
+import re
 import secrets
 
 import httpx
@@ -106,8 +108,22 @@ async def _immich(username: str) -> dict:
 
 
 # ── Odoo ──────────────────────────────────────────────────────────────────────
-ODOO_URL = os.environ.get("ODOO_INTERNAL_URL", "http://odoo:8069").rstrip("/")
+# At home the Odoo address is the one the adapters use (ODOO_URL); a cell names its own.
+ODOO_URL = (os.environ.get("ODOO_INTERNAL_URL") or (not IS_CELL and os.environ.get("ODOO_URL"))
+            or "http://odoo:8069").rstrip("/")
 ODOO_DB = os.environ.get("ODOO_DB", "odoo")
+
+
+def _odoo_aussteller() -> tuple[str, str]:
+    """Login that may issue assistant keys. A cell uses its Odoo admin. At home the API has
+    no Odoo admin login: its service account is an ordinary user in the group
+    `claraos_zugang.group_schluesselausgabe`, which may issue keys and nothing else."""
+    admin_pw = os.environ.get("ODOO_ADMIN_PASSWORD", "")
+    if admin_pw:
+        return "admin", admin_pw
+    if not IS_CELL:
+        return os.environ.get("ODOO_USER", ""), os.environ.get("ODOO_PASSWORD", "")
+    return "", ""
 
 
 class OdooFehler(RuntimeError):
@@ -163,11 +179,11 @@ async def _odoo(username: str) -> dict:
     the cell stores `uid:key` as the user's access. JSON-RPC calls with it run as that
     user: record rules and access rights apply as in the UI. (Until 05.11. the admin set a
     random password — that ended the user's open Odoo sessions.)"""
-    admin_pw = os.environ.get("ODOO_ADMIN_PASSWORD", "")
-    if not admin_pw:
-        raise ZugangFehlt(f"Odoo ist in dieser Zelle nicht für {ASSISTANT_NAME} eingerichtet.")
+    admin_login, admin_pw = _odoo_aussteller()
+    if not (admin_login and admin_pw):
+        raise ZugangFehlt(f"Odoo ist hier nicht für {ASSISTANT_NAME} eingerichtet.")
     mail = await _email(username)
-    admin_uid = await odoo_rpc("common", "authenticate", ODOO_DB, "admin", admin_pw, {})
+    admin_uid = await odoo_rpc("common", "authenticate", ODOO_DB, admin_login, admin_pw, {})
     if not admin_uid:
         raise RuntimeError("Odoo: Verwaltungszugang abgelehnt")
 
@@ -183,12 +199,20 @@ async def _odoo(username: str) -> dict:
     konto = konten[0]
     if konto.get("share"):
         raise ZugangFehlt("Dein Odoo-Konto ist ein Portal-Konto ohne Zugriff auf die Firmendaten.")
-    gruppen = await als_admin("ir.model.data", "search_read",
-                              [["model", "=", "res.groups"], ["module", "=", "base"],
-                               ["name", "in", ["group_system", "group_erp_manager"]]],
-                              fields=["res_id"])
+    kein_admin = f"Für Odoo-Administratoren legt {ASSISTANT_NAME} keinen Zugang an."
+    try:
+        gruppen = await als_admin("ir.model.data", "search_read",
+                                  [["model", "=", "res.groups"], ["module", "=", "base"],
+                                   ["name", "in", ["group_system", "group_erp_manager"]]],
+                                  fields=["res_id"])
+    except OdooFehler as e:
+        # The home issuer is no admin and may not read ir.model.data — the module below
+        # refuses administrators itself, so the rule holds either way.
+        if "AccessError" not in e.name:
+            raise
+        gruppen = []
     if {g["res_id"] for g in gruppen} & set(konto.get("groups_id") or []):
-        raise ZugangFehlt(f"Für Odoo-Administratoren legt {ASSISTANT_NAME} keinen Zugang an.")
+        raise ZugangFehlt(kein_admin)
     # An API key of the user's own account, issued by the admin through the cell's module
     # claraos_zugang (deploy/cell/odoo). Not a new password: the password is part of Odoo's
     # session token, and changing it ended the user's open Odoo sessions.
@@ -196,8 +220,10 @@ async def _odoo(username: str) -> dict:
         schluessel = await als_admin("res.users", "claraos_assistent_schluessel", konto["id"], ASSISTANT_NAME)
     except OdooFehler as e:
         if "claraos_assistent_schluessel" in e.message or "AttributeError" in e.name:
-            raise ZugangFehlt(f"Odoo in dieser Zelle ist noch nicht für {ASSISTANT_NAME} vorbereitet "
-                              "(Modul claraos_zugang) — der Betreiber führt setup.sh erneut aus.") from e
+            raise ZugangFehlt(f"Odoo ist hier noch nicht für {ASSISTANT_NAME} vorbereitet "
+                              "(Modul claraos_zugang fehlt).") from e
+        if "No assistant keys for administrators" in e.message:
+            raise ZugangFehlt(kein_admin) from e
         raise
     return {"zugang": f"{konto['id']}:{schluessel}"}
 
@@ -293,22 +319,165 @@ async def _mautic(username: str) -> dict:
     return {"zugang": f"{username}:{pw}"}
 
 
+# ── Superset ───────────────────────────────────────────────────────
+SUPERSET_URL = os.environ.get("SUPERSET_INTERNAL_URL", "http://superset:8088").rstrip("/")
+SUPERSET_ADMIN_USER = "nolani-admin"   # deploy/cell/superset_admin.py
+
+
+async def _superset(username: str) -> dict:
+    """Superset: the user's own account (role Alpha + sql_lab), signed in with a password.
+
+    Accounts of a cell come through OIDC and have no password. Superset's security API
+    (FAB, on by default) lets an administrator set one — the cell's local admin account
+    (superset_admin.py) does that for the user's NON-admin account with a random value,
+    then the API signs in as the user (`provider: db` — FAB's db login does not look at
+    AUTH_TYPE). Record-level rights, data access and row-level security apply as in the UI.
+    The OIDC login of the user is untouched (OAuth never checks the password)."""
+    admin_pw = os.environ.get("SUPERSET_ADMIN_PASSWORD", "")
+    if not admin_pw:
+        raise ZugangFehlt(f"Superset ist in dieser Zelle nicht für {ASSISTANT_NAME} eingerichtet.")
+    async with httpx.AsyncClient(timeout=30) as c:  # cell-internal, plain HTTP
+        r = await c.post(f"{SUPERSET_URL}/api/v1/security/login",
+                         json={"username": SUPERSET_ADMIN_USER, "password": admin_pw, "provider": "db",
+                               "refresh": False})
+        if r.status_code != 200 or not r.json().get("access_token"):
+            raise RuntimeError(f"Superset: Verwaltungszugang abgelehnt ({r.status_code})")
+        kopf = {"Authorization": f"Bearer {r.json()['access_token']}"}
+        q = json.dumps({"filters": [{"col": "username", "opr": "eq", "value": username}], "page_size": 5})
+        r = await c.get(f"{SUPERSET_URL}/api/v1/security/users/", headers=kopf, params={"q": q})
+        r.raise_for_status()
+        konten = [k for k in r.json().get("result", []) if k.get("username") == username]
+        if not konten:
+            raise ZugangFehlt(f"Öffne Superset einmal über die Kachel und melde dich an — danach kann "
+                              f"{ASSISTANT_NAME} dort für dich arbeiten.")
+        konto = konten[0]
+        if any((rolle.get("name") == "Admin") for rolle in (konto.get("roles") or [])):
+            raise ZugangFehlt(f"Für Superset-Administratoren legt {ASSISTANT_NAME} keinen Zugang an.")
+        # Superset's security API needs a CSRF token even with a bearer token
+        r = await c.get(f"{SUPERSET_URL}/api/v1/security/csrf_token/", headers=kopf)
+        r.raise_for_status()
+        kopf["X-CSRFToken"] = r.json().get("result", "")
+        kopf["Referer"] = f"{SUPERSET_URL}/"
+        pw = secrets.token_urlsafe(32)
+        r = await c.put(f"{SUPERSET_URL}/api/v1/security/users/{konto['id']}", headers=kopf,
+                        json={"password": pw})
+        if r.status_code not in (200, 201):
+            raise RuntimeError(f"Superset: Passwort des Kontos nicht gesetzt ({r.status_code} {r.text[:120]})")
+        # The new password works for the account itself — otherwise nothing is stored.
+        r = await c.post(f"{SUPERSET_URL}/api/v1/security/login",
+                         json={"username": username, "password": pw, "provider": "db", "refresh": False})
+        if r.status_code != 200 or not r.json().get("access_token"):
+            raise RuntimeError(f"Superset: Anmeldung als Nutzer schlägt fehl ({r.status_code})")
+    return {"zugang": f"{username}:{pw}"}
+
+
+# ── OrangeHRM ──────────────────────────────────────────────────────
+# Through the cell's Caddy under the public name: OrangeHRM binds its session cookie to
+# the request host (learned at home — via the container name the API answered 401
+# "Session expired" after a successful login).
+ORANGEHRM_URL = os.environ.get("ORANGEHRM_PUBLIC_URL", "").rstrip("/") or (
+    f"https://orangehrm.{os.environ.get('CLARAOS_BASE_DOMAIN', '')}" if os.environ.get("CLARAOS_BASE_DOMAIN") else "")
+ORANGEHRM_ADMIN_USER = os.environ.get("ORANGEHRM_ADMIN_USER", "Admin")
+_OHRM_TOKEN_RE = re.compile(r':token="&quot;([^&]+)&quot;')
+
+
+async def orangehrm_anmelden(c: httpx.AsyncClient, username: str, password: str) -> None:
+    """Sign a cookie-jar client in at OrangeHRM's local form (`?local=1` — the cell's login
+    page otherwise goes straight to OIDC). Raises PermissionError when rejected."""
+    r = await c.get(f"{ORANGEHRM_URL}/web/index.php/auth/login", params={"local": "1"})
+    m = _OHRM_TOKEN_RE.search(r.text)
+    if not m:
+        raise RuntimeError("OrangeHRM: Anmeldeseite ohne Formular-Token")
+    r = await c.post(f"{ORANGEHRM_URL}/web/index.php/auth/validate",
+                     data={"_token": m.group(1), "username": username, "password": password})
+    ziel = r.headers.get("location", "")
+    if r.status_code not in (302, 303) or "/auth/login" in ziel or "changeWeakPassword" in ziel:
+        raise PermissionError("OrangeHRM lehnt die Anmeldung ab")
+
+
+def _ohrm_passwort() -> str:
+    """Policy-conform (upper, lower, digit, special) random password."""
+    return secrets.token_urlsafe(24).replace("-", "x").replace("_", "y") + "-9aZ!"
+
+
+async def _orangehrm(username: str) -> dict:
+    """OrangeHRM: the user's own account (role ESS), signed in with a password.
+
+    Accounts come through OIDC (the cell's patched controller creates employee + user on
+    the first login) and have a password nobody knows. OrangeHRM has no API keys and only
+    an authorization-code OAuth, so the cell's local Admin sets a random password on the
+    user's NON-admin account (PUT /api/v2/admin/users/{id}, changePassword) and the API
+    signs in as the user through the login form. The OIDC login stays: the controller
+    links by identity, not by password; PHP sessions survive a password change."""
+    admin_pw = os.environ.get("ORANGEHRM_ADMIN_PASSWORD", "")
+    if not (admin_pw and ORANGEHRM_URL):
+        raise ZugangFehlt(f"OrangeHRM ist in dieser Zelle nicht für {ASSISTANT_NAME} eingerichtet.")
+    async with httpx.AsyncClient(timeout=30, follow_redirects=False, verify=TLS_VERIFY) as c:
+        try:
+            await orangehrm_anmelden(c, ORANGEHRM_ADMIN_USER, admin_pw)
+        except PermissionError:
+            raise RuntimeError("OrangeHRM: Verwaltungszugang abgelehnt")
+        # The OIDC login names the OrangeHRM user after the account's e-mail, not the
+        # ClaraOS username — accept either, and store the name OrangeHRM actually uses.
+        namen = {username}
+        try:
+            namen.add(await _email(username))
+        except Exception:  # pragma: no cover — no e-mail known: username alone
+            pass
+        konten = []
+        for name in namen:
+            r = await c.get(f"{ORANGEHRM_URL}/web/index.php/api/v2/admin/users",
+                            params={"username": name, "limit": 50})
+            r.raise_for_status()
+            konten += [k for k in r.json().get("data", []) if (k.get("userName") or "").lower() == name.lower()]
+        if not konten:
+            raise ZugangFehlt(f"Öffne OrangeHRM einmal über die Kachel und melde dich an — danach kann "
+                              f"{ASSISTANT_NAME} dort für dich arbeiten.")
+        konto = konten[0]
+        login_name = konto.get("userName") or username
+        rolle = (konto.get("userRole") or {})
+        if (rolle.get("name") or "").lower() == "admin":
+            raise ZugangFehlt(f"Für OrangeHRM-Administratoren legt {ASSISTANT_NAME} keinen Zugang an.")
+        emp = (konto.get("employee") or {}).get("empNumber")
+        if not emp:
+            raise ZugangFehlt("Dein OrangeHRM-Konto hat keinen Mitarbeiter-Datensatz.")
+        pw = _ohrm_passwort()
+        r = await c.put(f"{ORANGEHRM_URL}/web/index.php/api/v2/admin/users/{konto['id']}",
+                        json={"username": login_name, "password": pw, "changePassword": True,
+                              "userRoleId": rolle.get("id"), "empNumber": emp, "status": bool(konto.get("status", True))})
+        if r.status_code != 200:
+            raise RuntimeError(f"OrangeHRM: Passwort des Kontos nicht gesetzt ({r.status_code} {r.text[:120]})")
+    # The new password works for the account itself — otherwise nothing is stored.
+    async with httpx.AsyncClient(timeout=30, follow_redirects=False, verify=TLS_VERIFY) as c:
+        try:
+            await orangehrm_anmelden(c, login_name, pw)
+        except PermissionError:
+            raise RuntimeError("OrangeHRM: Anmeldung als Nutzer schlägt fehl")
+    return {"zugang": f"{login_name}:{pw}"}
+
+
 _ERZEUGER = {"paperless": _paperless, "mastodon": _mastodon, "immich": _immich, "odoo": _odoo,
-             "inventree": _inventree, "mautic": _mautic}
+             "inventree": _inventree, "mautic": _mautic, "superset": _superset, "orangehrm": _orangehrm}
+
+
+# At home users connect their own app accounts, except where the app only issues a key
+# through an admin interface: there the home setup creates the access like a cell does.
+HEIM_ERZEUGER: frozenset[str] = frozenset({"odoo"})
 
 
 def kann(app_id: str) -> bool:
-    """Does this cell create access for `app_id` itself (so a stale one can be renewed)?"""
-    return bool(IS_CELL and app_id in _ERZEUGER)
+    """Does this setup create access for `app_id` itself (so a stale one can be renewed)?"""
+    return app_id in _ERZEUGER and (IS_CELL or app_id in HEIM_ERZEUGER)
 
 
 async def anlegen(app_id: str, username: str) -> bool:
     """Create and store access for (`app_id`, `username`) if this cell knows how.
 
-    Returns False when there is nothing to do here (not a cell / unknown app).
+    Returns False when there is nothing to do here (unknown app, or at home an app
+    whose accounts users connect themselves).
     Raises ZugangFehlt when the user has to do something first."""
     erzeuger = _ERZEUGER.get(app_id)
-    if not (IS_CELL and erzeuger and username):
+    if not (kann(app_id) and erzeuger and username):
         return False
     from database import user_tx
     from encryption import encrypt_credentials

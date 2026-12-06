@@ -70,7 +70,10 @@ OAUTH_PROVIDERS = [{
 # every login: whoever leaves clara-admins loses Admin.
 AUTH_USER_REGISTRATION = True
 AUTH_USER_REGISTRATION_ROLE = "Alpha"
-AUTH_ROLES_MAPPING = {"clara-admins": ["Admin"]}
+# every cell account also gets `sql_lab` (Nolani's run_sql answers data questions
+# as the user; Alpha alone has no SQL Lab). The pseudo group `zelle-nutzer` is added below
+# for everyone, so the mapping applies to all; admins keep Admin on top.
+AUTH_ROLES_MAPPING = {"clara-admins": ["Admin"], "zelle-nutzer": ["Alpha", "sql_lab"]}
 AUTH_ROLES_SYNC_AT_LOGIN = True
 
 
@@ -88,7 +91,7 @@ class ZellenSecurityManager(SupersetSecurityManager):
             "email": me.get("email", ""),
             "first_name": me.get("given_name") or name[0],
             "last_name": me.get("family_name") or (name[1] if len(name) > 1 else ""),
-            "role_keys": me.get("groups", []),
+            "role_keys": list(me.get("groups", [])) + ["zelle-nutzer"],
         }
 
 

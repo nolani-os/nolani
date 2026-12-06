@@ -44,6 +44,8 @@ CELL_ROUTERS: frozenset[str] = frozenset({
     "browser_ablage",
     # Routines (recurring tasks through the external brain) and the bell's notifications
     "routinen", "meldungen",
+    # Business processes: cases with a process log, event inlets, the user's limits
+    "vorgaenge",
     # Clara's Paperless reading tools (read one document, newest documents)
     "paperless_lesen",
     "immich_lesen",
@@ -51,6 +53,8 @@ CELL_ROUTERS: frozenset[str] = frozenset({
     "odoo_lesen",
     # Clara's InvenTree and Mautic tools (only with those optional apps)
     "inventree_werkzeuge", "mautic_werkzeuge",
+    # Clara's Superset and OrangeHRM tools (only with those optional apps)
+    "superset_werkzeuge", "orangehrm_werkzeuge",
     "peertube_lesen",
     # Planner / calendar
     "planner", "planner_kalender", "planner_business", "nc_pim",
@@ -110,10 +114,12 @@ OPTIONAL_APPS: dict[str, dict[str, frozenset[str]]] = {
              "tools": frozenset({"odoo"})},
     "inventree": {"apps": frozenset({"inventree"}), "routers": frozenset({"inventree_werkzeuge"}),
                   "tools": frozenset({"inventree"})},
-    "superset": {"apps": frozenset({"superset"}), "routers": frozenset(), "tools": frozenset()},
+    "superset": {"apps": frozenset({"superset"}), "routers": frozenset({"superset_werkzeuge"}),
+                 "tools": frozenset({"superset"})},
     "mautic": {"apps": frozenset({"mautic"}), "routers": frozenset({"mautic_werkzeuge"}),
                "tools": frozenset({"mautic"})},
-    "orangehrm": {"apps": frozenset({"orangehrm"}), "routers": frozenset(), "tools": frozenset()},
+    "orangehrm": {"apps": frozenset({"orangehrm"}), "routers": frozenset({"orangehrm_werkzeuge"}),
+                  "tools": frozenset({"orangehrm"})},
 }
 OPT_IN_APPS: frozenset[str] = frozenset({"odoo", "inventree", "superset", "mautic", "orangehrm"})
 
@@ -163,6 +169,7 @@ DISABLED_TOOL_FILES: frozenset[str] = (
 CELL_APPS: frozenset[str] = frozenset({
     "teams-workspace", "settings", "user-admin", "task-manager",
     "planner", "ideas", "knowledge",
+    "clara-vorgaenge",
     "files", "text-editor", "pdf-viewer", "office-viewer", "image-viewer", "video-player",
     "post", "kontakte",
     "vaultwarden",

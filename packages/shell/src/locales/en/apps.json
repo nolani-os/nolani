@@ -65,5 +65,9 @@
   "clara-routinen": {
     "name": "Routines",
     "description": "Recurring jobs for {{assistant}} — the result arrives as a notification"
+  },
+  "clara-vorgaenge": {
+    "name": "Cases",
+    "description": "Business processes the assistant works through on its own — approvals, log, limits"
   }
 }

@@ -38,6 +38,7 @@ const PostApp = lazyWithTexts("post", () => import("./post/PostApp"));
 const ServicesHubApp = lazyWithTexts("servicesHub", () => import("./services-hub/ServicesHubApp"));
 // Routines — recurring tasks for Clara (cells; the API decides where it is offered).
 const RoutinenApp = lazyWithTexts("claraRoutines", () => import("./clara-routinen/RoutinenApp"));
+const VorgaengeApp = lazyWithTexts("vorgaenge", () => import("./clara-vorgaenge/VorgaengeApp"));
 
 // Map appId → lazy React component (for internal apps)
 export const appComponents: Record<string, React.LazyExoticComponent<React.ComponentType<{ windowId: string }>>> = {
@@ -59,6 +60,7 @@ export const appComponents: Record<string, React.LazyExoticComponent<React.Compo
   post: PostApp,
   "services-hub": ServicesHubApp,
   "clara-routinen": RoutinenApp,
+  "clara-vorgaenge": VorgaengeApp,
 };
 
 // Site-specific apps live in registry.heim.ts. The glob is empty when that file

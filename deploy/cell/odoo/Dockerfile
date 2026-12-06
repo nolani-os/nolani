@@ -20,6 +20,12 @@ RUN set -eu; \
     tar -xzf /tmp/sa.tgz -C /mnt/oca-addons --strip-components=1 "server-auth-${OCA_ADDONS_COMMIT}/auth_oidc"; \
     rm /tmp/sa.tgz; \
     chown -R odoo:odoo /mnt/oca-addons
+# Customer agreements (OCA agreement + agreement_legal): templates with clauses, terms,
+# signatures, review dates — the assistant's agreement tools (routers/odoo_lesen.py).
+# Pinned wheels, --no-deps: the wheels declare `odoo` itself as a dependency, which pip
+# would try to fetch from PyPI although the image ships Odoo as a package.
+RUN pip3 install --no-cache-dir --break-system-packages --no-deps \
+      "odoo-addon-agreement==18.0.1.3.0" "odoo-addon-agreement-legal==18.0.1.4.1.1"
 # The cell's own module: an API key for one user, issued by the admin (claraos_zugang/)
 COPY --chown=odoo:odoo claraos_zugang /mnt/oca-addons/claraos_zugang
 USER odoo

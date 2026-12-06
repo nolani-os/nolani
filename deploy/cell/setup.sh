@@ -144,6 +144,7 @@ setv STALWART_ADMIN_PASSWORD "$(openssl rand -base64 24 | tr -d '/+=\n')"
   setv SUPERSET_DB_PASSWORD "$(rnd)"
   setv SUPERSET_SECRET_KEY "$(rnd)"
   setv SUPERSET_OIDC_SECRET "$(rnd)"
+  setv SUPERSET_ADMIN_PASSWORD "$(rnd)"   # local admin for the assistant's per-user access
 }
 { # mautic
   setv MAUTIC_DB_PASSWORD "$(rnd)"
@@ -548,7 +549,7 @@ if an odoo; then
     echo "  Datenbank anlegen (einige Minuten) …"
     docker compose stop odoo >/dev/null 2>&1
     if docker compose run --rm -T odoo odoo -c /etc/odoo/odoo.conf -d odoo \
-         -i base,auth_oidc,contacts,crm,claraos_zugang --load-language=de_DE --stop-after-init --no-http \
+         -i base,auth_oidc,contacts,crm,sale_management,stock,purchase,agreement,agreement_legal,claraos_zugang --load-language=de_DE --stop-after-init --no-http \
          >/dev/null 2>/tmp/zelle-odoo.err; then
       echo "  Odoo: Datenbank angelegt (Kontakte, CRM + Anmeldung über ${CLARAOS_PRODUCT_NAME:-NolaniOS})"
     else
@@ -562,7 +563,12 @@ if an odoo; then
     # per user — without it the cell would have to change the user's password, which ends
     # their open Odoo sessions).
     fehlen=""
-    for modul in crm claraos_zugang; do
+    # Sales (quotations) — Nolani's create_quotation; "Angebot" is the core of
+    # every sales demo.
+    # Inventory — stock per product, deliveries of confirmed orders: the order process
+    # (preview_order_confirmation, order_status) reads availability and delivery state.
+    # Purchase — replenishment: purchase order drafts for what is short, placed after approval.
+    for modul in crm claraos_zugang sale_management stock purchase agreement agreement_legal; do
       st=$(docker compose exec -T odoo-db psql -U odoo -d odoo -tAc \
            "SELECT state FROM ir_module_module WHERE name='$modul'" 2>/dev/null || true)
       [ "$st" = installed ] || fehlen="$fehlen${fehlen:+,}$modul"
@@ -633,7 +639,12 @@ if an superset; then
     sleep 5
   done
   if [ $ss_ok = 1 ]; then
-    echo "  Superset bereit — Anmeldung über die Zelle; neue Konten: Alpha, clara-admins: Admin"
+    echo "  Superset bereit — Anmeldung über die Zelle; neue Konten: Alpha + SQL Lab, clara-admins: Admin"
+    # the local admin through which the cell issues Nolani's per-user access
+    docker compose exec -T -e SUPERSET_ADMIN_PASSWORD superset python - < superset_admin.py 2>/dev/null \
+      | sed -n 's/^SUPERSET_ADMIN /  Superset-Verwaltungskonto: /p' | grep . \
+      || echo "  ✗ Superset-Verwaltungskonto nicht angelegt — docker compose logs superset"
+    docker compose up -d claraos-api >/dev/null 2>&1   # pick up SUPERSET_ADMIN_PASSWORD
   else
     echo "  ✗ Superset nicht bereit — docker compose logs superset"
   fi

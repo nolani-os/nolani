@@ -136,6 +136,12 @@ services:
       ODOO_ADMIN_PASSWORD: ${ODOO_ADMIN_PASSWORD-}
       MAUTIC_ADMIN_PASSWORD: ${MAUTIC_ADMIN_PASSWORD:-}
       INVENTREE_ADMIN_PASSWORD: ${INVENTREE_ADMIN_PASSWORD:-}
+      # Superset (local admin nolani-admin, superset_admin.py) and OrangeHRM
+      # (its local Admin) — the cell issues the assistant's per-user access with them.
+      SUPERSET_ADMIN_PASSWORD: ${SUPERSET_ADMIN_PASSWORD:-}
+      SUPERSET_INTERNAL_URL: http://superset:8088
+      ORANGEHRM_ADMIN_PASSWORD: ${ORANGEHRM_ADMIN_PASSWORD:-}
+      ORANGEHRM_PUBLIC_URL: https://orangehrm.${ZELLE_DOMAIN}
       # MCP endpoint for users' own AI agents (setup.sh --mcp). Off unless "on".
       CLARAOS_MCP: ${CLARAOS_MCP:-off}
       CLARAOS_BASE_DOMAIN: ${ZELLE_DOMAIN}
@@ -173,6 +179,13 @@ services:
       LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY}
       # Layer 3: Planner (Vikunja, internal only; per-user token via provision_vikunja.py)
       VIKUNJA_INTERNAL_URL: http://vikunja:3456
+      # Mail tools, and a mail folder as the inlet of business cases: the cell's own mail
+      # server inside the cell network (IMAP 993 / SMTP 465, each user with their own
+      # mailbox). It serves an internal self-signed certificate there, hence no
+      # verification unless .env says otherwise (setup.sh).
+      MAIL_IMAP_HOST: stalwart
+      MAIL_SMTP_HOST: stalwart
+      MAIL_TLS_VERIFY: ${MAIL_TLS_VERIFY:-false}
       # Layer 4: Teams (Synapse internal; admin API only inside the cell network)
       SYNAPSE_INTERNAL_URL: http://synapse:8008
       # Layer 6: personal browsers (controller with its own token, see browser-ctl)

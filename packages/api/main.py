@@ -123,6 +123,17 @@ async def lifespan(_app: FastAPI):
         from services import routinen as _routinen
         _aio_lifespan.get_event_loop().create_task(_routinen.loop())
 
+    # Business processes: tables, deadline watch, and cases a restart interrupted.
+    async def _vorgaenge_start():
+        from services import vorgaenge as _vorgaenge
+        try:
+            await _vorgaenge.init()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[vorgaenge] init: %s", exc)
+            return
+        await _vorgaenge.waechter()
+    _aio_lifespan.get_event_loop().create_task(_vorgaenge_start())
+
     # Mail: bring snoozed messages back at their wake-up time.
     from routers.post import snooze_loop as _post_snooze_loop
     _aio_lifespan.get_event_loop().create_task(_post_snooze_loop())

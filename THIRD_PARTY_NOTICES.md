@@ -4,8 +4,8 @@ NolaniOS is licensed under the AGPL-3.0-or-later (see [LICENSE](LICENSE)). This 
 third-party material that is **bundled in this repository**, with its licence. Dependencies
 installed by the package managers are listed in `pnpm-lock.yaml` and
 `packages/api/requirements.txt` and keep their own licences; container images pulled by
-`deploy/cell/compose.yml` are not part of this repository (see the README for services with
-their own terms).
+`deploy/cell/compose.yml` are not part of this repository (see
+[Services with their own terms](#services-with-their-own-terms) below).
 
 ## Bundled code
 
@@ -55,3 +55,23 @@ in them.
 
 The weather widget uses data of the **Deutscher Wetterdienst** via the Bright Sky API
 (<https://brightsky.dev>). Source: Deutscher Wetterdienst (DWD), CC BY 4.0 / GeoNutzV.
+
+## Services with their own terms
+
+The cell pulls these images unchanged; their licences apply to them, not to this repository:
+
+- **Collabora Online CODE** is the development edition (MPL-2.0, with Collabora's trademarks
+  and an unsupported-version notice). For production or commercial use, consider a Collabora
+  Online subscription.
+- **Open WebUI** uses a BSD-3-Clause licence with a branding clause: installations with more
+  than 50 users in 30 days must keep the "Open WebUI" branding or obtain an enterprise
+  licence. NolaniOS talks to its API from its own chat UI; check whether this applies to you.
+- **Stalwart, Authentik and LiteLLM** ship optional enterprise features under separate
+  licences. A cell uses none of them and sets no licence keys.
+- **Redis-compatible cache:** the cell uses Valkey (BSD-3-Clause).
+- **Optional business apps** (`setup.sh --apps …`): **Odoo Community** (LGPL-3.0) with the
+  OCA module `auth_oidc` (AGPL-3.0) added at build time; **InvenTree** (MIT); **Apache
+  Superset** (Apache-2.0, plus `psycopg2` and `authlib` added at build time); **Mautic**
+  (GPL-3.0); **OrangeHRM** (GPL-3.0 — two files of its OpenID plugin are replaced by modified
+  copies that live in this repository, see [Bundled code](#bundled-code)). Each keeps its own
+  licence and, where it has one, its own trademark policy.

@@ -117,3 +117,154 @@ tools:
         emails: { type: array, items: { type: string, maxLength: 150 }, minItems: 1, maxItems: 5 }
         tage_dazwischen: { type: integer, minimum: 0, maximum: 90, default: 3 }
       required: [name, segment, emails]
+
+  # ── what marketing looks at every day ──
+  - name: contact_activity
+    description: |
+      A marketing contact's timeline in the user's Mautic: emails opened and clicked,
+      pages visited, forms submitted, points, segments, last activity. `kontakt` =
+      email address (exact) or name (must be unique). Use it for "what did X do with
+      our newsletter", "is this lead warm".
+    endpoint: "http://localhost:8090/api/claraos/mautic/kontakte/aktivitaet"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: mautic
+    credential_key: zugang
+    auth_scheme: "header:x-mautic-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        kontakt: { type: string, minLength: 1, maxLength: 200 }
+        anzahl: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      required: [kontakt]
+
+  - name: segment_members
+    description: |
+      How big a segment is and who is in it (most recently active first). `anzahl: 0`
+      = only the count.
+    endpoint: "http://localhost:8090/api/claraos/mautic/segmente/mitglieder"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: mautic
+    credential_key: zugang
+    auth_scheme: "header:x-mautic-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        segment: { type: string, minLength: 1, maxLength: 150 }
+        anzahl: { type: integer, minimum: 0, maximum: 100, default: 20 }
+      required: [segment]
+
+  - name: email_stats
+    description: |
+      Sent and read counts and the open rate of a marketing email (by internal name) or,
+      without a name, of the newest emails — with published state and segments.
+    endpoint: "http://localhost:8090/api/claraos/mautic/emails/statistik"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: mautic
+    credential_key: zugang
+    auth_scheme: "header:x-mautic-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        email: { type: string, maxLength: 150, description: "internal name; empty = newest emails" }
+        anzahl: { type: integer, minimum: 1, maximum: 50, default: 10 }
+
+  - name: list_campaigns
+    description: |
+      The user's Mautic campaigns: published or not, segments, number of steps, link.
+    endpoint: "http://localhost:8090/api/claraos/mautic/kampagnen/liste"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: mautic
+    credential_key: zugang
+    auth_scheme: "header:x-mautic-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        anzahl: { type: integer, minimum: 1, maximum: 50, default: 20 }
+
+  - name: form_submissions
+    description: |
+      Recent form submissions in the user's Mautic (newest first): form, time, contact,
+      answers. `formular` narrows to one form. Use it for "who filled in the contact
+      form today", "new leads from the trade-fair form".
+    endpoint: "http://localhost:8090/api/claraos/mautic/formulare/einsendungen"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: mautic
+    credential_key: zugang
+    auth_scheme: "header:x-mautic-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        formular: { type: string, maxLength: 150 }
+        anzahl: { type: integer, minimum: 1, maximum: 100, default: 20 }
+
+  - name: add_to_segment
+    description: |
+      Put an existing contact (email address or unique name) into an existing segment.
+    endpoint: "http://localhost:8090/api/claraos/mautic/segmente/aufnehmen"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: mautic
+    credential_key: zugang
+    auth_scheme: "header:x-mautic-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        kontakt: { type: string, minLength: 1, maxLength: 200 }
+        segment: { type: string, minLength: 1, maxLength: 150 }
+      required: [kontakt, segment]
+
+  - name: add_to_campaign
+    description: |
+      Add an existing contact to a campaign by name. Nothing is sent by this: the campaign
+      acts only once the user has published it in Mautic — say so if it is unpublished.
+    endpoint: "http://localhost:8090/api/claraos/mautic/kampagnen/aufnehmen"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: mautic
+    credential_key: zugang
+    auth_scheme: "header:x-mautic-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        kontakt: { type: string, minLength: 1, maxLength: 200 }
+        kampagne: { type: string, minLength: 1, maxLength: 150 }
+      required: [kontakt, kampagne]
+
+  - name: add_contact_note
+    description: |
+      Write a note onto a contact's timeline in Mautic (general, email, call or meeting),
+      e.g. "called, wants the brochure". Nobody is emailed.
+    endpoint: "http://localhost:8090/api/claraos/mautic/kontakte/notiz"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: mautic
+    credential_key: zugang
+    auth_scheme: "header:x-mautic-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        kontakt: { type: string, minLength: 1, maxLength: 200 }
+        text: { type: string, minLength: 1, maxLength: 4000 }
+        art: { type: string, enum: [general, email, call, meeting], default: general }
+      required: [kontakt, text]

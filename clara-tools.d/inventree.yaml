@@ -96,3 +96,116 @@ tools:
         preis: { type: number, minimum: 0 }
         notiz: { type: string, maxLength: 250 }
       required: [lieferant, teil, menge]
+
+  # ── purchasing and warehouse — orders, suppliers, sales orders, buildability ──
+  - name: list_purchase_orders
+    description: |
+      Purchase orders in the user's InvenTree: number, supplier, status, target date
+      (`ueberfaellig` when past), and per line ordered vs. received quantity. Default:
+      only open orders (pending, placed, partly received); `lieferant` narrows to one
+      supplier. Use it for "what is on order", "what is late", "did the sensors arrive".
+    endpoint: "http://localhost:8090/api/claraos/inventree/bestellungen"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: inventree
+    credential_key: token
+    auth_scheme: "header:x-inventree-token"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        nur_offene: { type: boolean, default: true }
+        lieferant: { type: string, maxLength: 100 }
+        anzahl: { type: integer, minimum: 1, maximum: 50, default: 20 }
+
+  - name: part_suppliers
+    description: |
+      Who supplies a part: supplier, their SKU, pack size and price breaks (from quantity
+      → unit price). Use it before create_purchase_order to pick the supplier and price.
+    endpoint: "http://localhost:8090/api/claraos/inventree/teile/lieferanten"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: inventree
+    credential_key: token
+    auth_scheme: "header:x-inventree-token"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        teil: { type: string, minLength: 1, maxLength: 100 }
+      required: [teil]
+
+  - name: create_sales_order
+    description: |
+      Create a sales order in the user's InvenTree for an EXISTING customer company with
+      part lines [{teil, menge, preis?}]. Says per line whether stock covers it
+      (`gedeckt`) — if not, offer to order with create_purchase_order. Nothing is
+      allocated or shipped; that stays the user's click in InvenTree.
+    endpoint: "http://localhost:8090/api/claraos/inventree/kundenauftrag"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: inventree
+    credential_key: token
+    auth_scheme: "header:x-inventree-token"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        kunde: { type: string, minLength: 1, maxLength: 100, description: "existing customer company" }
+        positionen:
+          type: array
+          minItems: 1
+          maxItems: 30
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              teil: { type: string, minLength: 1, maxLength: 100 }
+              menge: { type: number, exclusiveMinimum: 0 }
+              preis: { type: number, minimum: 0 }
+            required: [teil, menge]
+        referenz: { type: string, maxLength: 100, description: "the customer's order number" }
+        notiz: { type: string, maxLength: 250 }
+      required: [kunde, positionen]
+
+  - name: check_buildable
+    description: |
+      Can we build `menge` of an assembly? Bill of materials × available stock: how many
+      can be built at most, and which components are short by how much. Use it for
+      "can we deliver 10 gateways", "what is missing to build X".
+    endpoint: "http://localhost:8090/api/claraos/inventree/baubarkeit"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: inventree
+    credential_key: token
+    auth_scheme: "header:x-inventree-token"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        teil: { type: string, minLength: 1, maxLength: 100, description: "the assembly" }
+        menge: { type: number, exclusiveMinimum: 0, default: 1 }
+      required: [teil]
+
+  - name: stock_history
+    description: |
+      Stock movements of a part (newest first): what happened, quantity in/out, who did
+      it, note. Use it for "when did we last receive X", "who took the sensors".
+    endpoint: "http://localhost:8090/api/claraos/inventree/teile/historie"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: inventree
+    credential_key: token
+    auth_scheme: "header:x-inventree-token"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        teil: { type: string, minLength: 1, maxLength: 100 }
+        anzahl: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      required: [teil]

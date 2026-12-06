@@ -215,3 +215,62 @@ def test_verkaufschance_ohne_crm_sagt_es(client, odoo):
     r = client.post("/api/claraos/odoo/verkaufschance", headers=ZUGANG,
                     json={"titel": "x", "kontakt": "Bau GmbH"})
     assert r.json()["angelegt"] is False and "CRM" in r.json()["hinweis"]
+
+
+# ── home setup: link host and the issuer without admin rights ────────────────
+
+def test_link_daheim_zeigt_auf_den_heim_host(monkeypatch):
+    import domains_generated as domains
+    monkeypatch.setattr(ol, "BASE_DOMAIN", "")
+    monkeypatch.setattr(ol, "IS_CELL", False)
+    assert ol._link("crm.lead", 5) == {"link": domains.url("odoo") + "/odoo/crm.lead/5"}
+    monkeypatch.setattr(ol, "IS_CELL", True)
+    assert ol._link("crm.lead", 5) == {}
+
+
+def _heim(monkeypatch, antworten):
+    """zellen_zugaenge at home: service account as issuer, Odoo answers from `antworten`."""
+    monkeypatch.setattr(zz, "IS_CELL", False)
+    monkeypatch.delenv("ODOO_ADMIN_PASSWORD", raising=False)
+    monkeypatch.setenv("ODOO_USER", "dienst")
+    monkeypatch.setenv("ODOO_PASSWORD", "dienst-pw")
+    aufrufe = []
+
+    async def rpc(service, method, *args):
+        aufrufe.append((service, method, args))
+        if service == "common":
+            return 12
+        model, meth = args[3], args[4]
+        wert = antworten[(model, meth)]
+        if isinstance(wert, Exception):
+            raise wert
+        return wert
+
+    async def mail(_username):
+        return "erika@example.com"
+
+    monkeypatch.setattr(zz, "odoo_rpc", rpc)
+    monkeypatch.setattr(zz, "_email", mail)
+    return aufrufe
+
+
+def test_heim_schluessel_ohne_admin_login(monkeypatch):
+    aufrufe = _heim(monkeypatch, {
+        ("res.users", "search_read"): [{"id": 7, "share": False, "groups_id": [1]}],
+        ("ir.model.data", "search_read"): zz.OdooFehler("odoo.exceptions.AccessError", "kein Zugriff"),
+        ("res.users", "claraos_assistent_schluessel"): "abc",
+    })
+    assert asyncio.run(zz._odoo("erika")) == {"zugang": "7:abc"}
+    assert aufrufe[0][2][1:3] == ("dienst", "dienst-pw")      # the service account, not "admin"
+    assert zz.kann("odoo") and not zz.kann("paperless")       # home creates Odoo access only
+
+
+def test_heim_admin_konto_bekommt_keinen_schluessel(monkeypatch):
+    _heim(monkeypatch, {
+        ("res.users", "search_read"): [{"id": 2, "share": False, "groups_id": [1]}],
+        ("ir.model.data", "search_read"): zz.OdooFehler("odoo.exceptions.AccessError", "kein Zugriff"),
+        ("res.users", "claraos_assistent_schluessel"):
+            zz.OdooFehler("odoo.exceptions.UserError", "No assistant keys for administrators."),
+    })
+    with pytest.raises(zz.ZugangFehlt):
+        asyncio.run(zz._odoo("chef"))

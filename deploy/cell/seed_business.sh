@@ -44,6 +44,80 @@ for name, stadt, mail, leute in firmen:
             Partner.create({"name": person, "function": funktion, "parent_id": firma.id,
                             "email": person.lower().replace("dr. ", "").replace(" ", ".") + "@" + mail.split("@")[1]})
             neu += 1
+# products for quotations (Nolani's create_quotation) — only with Sales installed
+if "sale.order" in env:
+    Produkt = env["product.template"].sudo()
+    for name, code, preis in [("Temperature sensor TMP117", "TMP117", 24.0), ("ESP32 gateway", "GW-ESP32", 149.0),
+                              ("Installation service (hour)", "SVC-INST", 95.0), ("Annual support plan", "SVC-SUP", 480.0)]:
+        if not Produkt.search([("default_code", "=", code)], limit=1):
+            Produkt.create({"name": name, "default_code": code, "list_price": preis, "sale_ok": True,
+                            "type": "service" if code.startswith("SVC") else "consu"})
+            neu += 1
+# stock for the order process — only with Inventory installed. The sensor is short on
+# purpose (12 on hand): an order for more shows the shortage as a reason for approval.
+if "stock.quant" in env and "sale.order" in env:
+    lager = env["stock.warehouse"].sudo().search([], limit=1).lot_stock_id
+    for code, menge in [("TMP117", 12.0), ("GW-ESP32", 40.0)]:
+        p = env["product.product"].sudo().search([("default_code", "=", code)], limit=1)
+        if p and not p.is_storable:
+            p.product_tmpl_id.write({"is_storable": True})
+            env["stock.quant"].sudo()._update_available_quantity(p, lager, menge)
+            neu += 1
+    # one earlier confirmed order, so this customer counts as known
+    kunde = Partner.search([("name", "=", "Kestrel Engineering"), ("is_company", "=", True)], limit=1)
+    gw = env["product.product"].sudo().search([("default_code", "=", "GW-ESP32")], limit=1)
+    Auftrag = env["sale.order"].sudo()
+    if kunde and gw and not Auftrag.search([("client_order_ref", "=", "SEED-FIRST-ORDER")], limit=1):
+        Auftrag.create({"partner_id": kunde.id, "client_order_ref": "SEED-FIRST-ORDER",
+                        "order_line": [(0, 0, {"product_id": gw.id, "product_uom_qty": 2})]}).action_confirm()
+        neu += 1
+    # without a salesperson: every sales user sees it ("own documents only" hides others' orders)
+    Auftrag.search([("client_order_ref", "=", "SEED-FIRST-ORDER"), ("user_id", "!=", False)]).write({"user_id": False})
+# replenishment — only with Purchase installed: a supplier with price breaks for the
+# sensor, a reordering rule (minimum 100) and one earlier order, so the supplier counts
+# as known
+if "purchase.order" in env and "stock.quant" in env:
+    lieferant = Partner.search([("name", "=", "Nordic Components"), ("is_company", "=", True)], limit=1) \
+        or Partner.create({"name": "Nordic Components", "is_company": True, "city": "Aarhus",
+                           "email": "sales@nordic-components.example", "supplier_rank": 1})
+    sensor = env["product.product"].sudo().search([("default_code", "=", "TMP117")], limit=1)
+    Preis = env["product.supplierinfo"].sudo()
+    if sensor and not Preis.search([("partner_id", "=", lieferant.id), ("product_tmpl_id", "=", sensor.product_tmpl_id.id)], limit=1):
+        sensor.product_tmpl_id.write({"purchase_ok": True})
+        for ab, preis in [(1, 15.0), (100, 12.5), (500, 11.0)]:
+            Preis.create({"partner_id": lieferant.id, "product_tmpl_id": sensor.product_tmpl_id.id,
+                          "min_qty": ab, "price": preis, "delay": 7})
+        neu += 1
+    Regel = env["stock.warehouse.orderpoint"].sudo()
+    if sensor and not Regel.search([("product_id", "=", sensor.id)], limit=1):
+        Regel.create({"product_id": sensor.id, "product_min_qty": 100, "product_max_qty": 300})
+        neu += 1
+    Einkauf = env["purchase.order"].sudo()
+    if sensor and not Einkauf.search([("partner_ref", "=", "SEED-FIRST-PO")], limit=1):
+        erste = Einkauf.create({"partner_id": lieferant.id, "partner_ref": "SEED-FIRST-PO", "user_id": False,
+                                "order_line": [(0, 0, {"product_id": sensor.id, "product_qty": 10})]})
+        erste.button_confirm()
+        erste.write({"user_id": False})      # visible to every purchase user
+        neu += 1
+    # …and received in full, so the supplier's invoice for it can be recorded and
+    # matched against order and receipt (also on a cell seeded before this existed)
+    erste = Einkauf.search([("partner_ref", "=", "SEED-FIRST-PO")], limit=1)
+    for eingang in erste.picking_ids.filtered(lambda p: p.state not in ("done", "cancel")):
+        for zug in eingang.move_ids:
+            zug.write({"quantity": zug.product_uom_qty, "picked": True})
+        eingang.with_context(skip_backorder=True).button_validate()
+        neu += 1
+# an agreement template for the demo (OCA agreement_legal) — only when installed
+if "agreement" in env:
+    Vertrag = env["agreement"].sudo().with_context(active_test=False)
+    if not Vertrag.search([("code", "=", "TPL-MAINT")], limit=1):
+        typ = env["agreement.type"].sudo().search([("name", "=", "Maintenance")], limit=1) \
+            or env["agreement.type"].sudo().create({"name": "Maintenance", "domain": "sale"})
+        Vertrag.create({"name": "Maintenance and support agreement", "code": "TPL-MAINT", "is_template": True,
+                        "agreement_type_id": typ.id, "expiration_notice": 90,
+                        "description": "Annual maintenance of the delivered devices, remote support within one "
+                                       "business day, firmware updates, one on-site inspection per year."})
+        neu += 1
 env.cr.commit()
 print("SEED_ODOO neu", neu)
 PY

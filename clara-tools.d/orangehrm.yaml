@@ -1,0 +1,135 @@
+# CELL ONLY — endpoints are the cell's internal names; never copy into the home tools directory.
+# OrangeHRM (HR self-service) tools for Clara in a cell — only where the optional app
+# `orangehrm` runs (betriebsprofil.OPTIONAL_APPS drops this file otherwise)..
+# Identity: always the CALLER's own OrangeHRM account (`per_user`, role ESS or Supervisor).
+# The cell creates that access on first use (services/zellen_zugaenge._orangehrm). Nothing
+# here approves, rejects or administers — that stays the supervisor's/HR's click.
+tools:
+  - name: my_leave_balance
+    description: |
+      The user's leave balances per leave type for the current leave period: entitled,
+      taken, scheduled, pending, remaining. Use it for "how much leave do I have left".
+    endpoint: "http://localhost:8090/api/claraos/orangehrm/urlaubssaldo"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: orangehrm
+    credential_key: zugang
+    auth_scheme: "header:x-orangehrm-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties: {}
+
+  - name: who_is_out
+    description: |
+      Who is on leave on a day (default today), as far as the user may see: name, leave
+      type, duration. Use it for "who is out today", "is anyone off on Friday".
+    endpoint: "http://localhost:8090/api/claraos/orangehrm/wer-fehlt"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: orangehrm
+    credential_key: zugang
+    auth_scheme: "header:x-orangehrm-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        datum: { type: string, pattern: "^\\d{4}-\\d{2}-\\d{2}$", description: "YYYY-MM-DD, default today" }
+
+  - name: my_leave_requests
+    description: |
+      The user's own leave requests (dates, type, days, status: beantragt / genehmigt /
+      abgelehnt / storniert / genommen), default this leave period.
+    endpoint: "http://localhost:8090/api/claraos/orangehrm/antraege"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: orangehrm
+    credential_key: zugang
+    auth_scheme: "header:x-orangehrm-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        von: { type: string, pattern: "^\\d{4}-\\d{2}-\\d{2}$" }
+        bis: { type: string, pattern: "^\\d{4}-\\d{2}-\\d{2}$" }
+        anzahl: { type: integer, minimum: 1, maximum: 100, default: 20 }
+
+  - name: request_leave
+    description: |
+      Submit a leave request for the user: leave type (name; empty = the only eligible
+      one, otherwise the answer lists them), from/to date, full day or half day (single
+      day only), optional comment. Status after this: pending — the supervisor approves
+      in OrangeHRM; the user can cancel it there. Check my_leave_balance and who_is_out
+      first when it helps the user decide.
+    endpoint: "http://localhost:8090/api/claraos/orangehrm/antrag"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: orangehrm
+    credential_key: zugang
+    auth_scheme: "header:x-orangehrm-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        urlaubsart: { type: string, maxLength: 100 }
+        von: { type: string, pattern: "^\\d{4}-\\d{2}-\\d{2}$" }
+        bis: { type: string, pattern: "^\\d{4}-\\d{2}-\\d{2}$", description: "default = von" }
+        dauer: { type: string, enum: [ganzer_tag, vormittag, nachmittag], default: ganzer_tag }
+        kommentar: { type: string, maxLength: 250 }
+      required: [von]
+
+  - name: attendance_status
+    description: |
+      Is the user punched in or out right now, and since when.
+    endpoint: "http://localhost:8090/api/claraos/orangehrm/stempel/status"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: orangehrm
+    credential_key: zugang
+    auth_scheme: "header:x-orangehrm-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties: {}
+
+  - name: punch
+    description: |
+      Punch the user in (`aktion: ein`) or out (`aktion: aus`) at the current time, with
+      an optional note. Check attendance_status first; punching in twice fails.
+    endpoint: "http://localhost:8090/api/claraos/orangehrm/stempel"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: orangehrm
+    credential_key: zugang
+    auth_scheme: "header:x-orangehrm-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        aktion: { type: string, enum: [ein, aus] }
+        notiz: { type: string, maxLength: 250 }
+      required: [aktion]
+
+  - name: search_employees
+    description: |
+      The corporate directory: find colleagues by name — job title, unit, location,
+      work email and phone. Empty `suche` lists the directory.
+    endpoint: "http://localhost:8090/api/claraos/orangehrm/verzeichnis"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: orangehrm
+    credential_key: zugang
+    auth_scheme: "header:x-orangehrm-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        suche: { type: string, maxLength: 100 }
+        anzahl: { type: integer, minimum: 1, maximum: 100, default: 20 }

@@ -48,7 +48,8 @@ async def _rufe(request: Request, methode: str, pfad: str, **kw):
 
 def _link(art: str, pk: int) -> dict:
     pfade = {"part": f"/web/part/{pk}/details", "stock": f"/web/stock/item/{pk}/details",
-             "po": f"/web/purchasing/purchase-order/{pk}/detail"}
+             "po": f"/web/purchasing/purchase-order/{pk}/detail",
+             "so": f"/web/sales/sales-order/{pk}/detail"}
     return {"link": f"https://inventree.{BASE_DOMAIN}{pfade[art]}"} if BASE_DOMAIN else {}
 
 
@@ -201,3 +202,189 @@ async def bestellung_anlegen(body: Bestellung, request: Request) -> dict:
     return {"angelegt": True, "id": po["pk"], "nummer": po.get("reference"), "lieferant": firma["name"],
             "teil": teil["name"], "menge": body.menge, "status": "Entwurf (nicht versendet)",
             **_link("po", po["pk"])}
+
+
+# ── what purchasing and the warehouse do every day ─────────────────
+
+def _datum(wert) -> str | None:
+    return str(wert)[:10] if wert else None
+
+
+class Bestellungen(BaseModel):
+    nur_offene: bool = Field(default=True, description="pending, placed or partly received orders only")
+    lieferant: str | None = Field(default=None, max_length=100)
+    anzahl: int = Field(default=20, ge=1, le=50)
+
+
+@router.post("/bestellungen")
+async def bestellungen(body: Bestellungen, request: Request) -> dict:
+    """Purchase orders with status, supplier, target date and their lines (ordered/received)."""
+    from datetime import date
+    params: dict = {"limit": body.anzahl, "supplier_detail": "true", "ordering": "-creation_date"}
+    if body.nur_offene:
+        params["outstanding"] = "true"
+    if body.lieferant:
+        firma, hinweis = await _eins(request, "/api/company/", body.lieferant, "Lieferant", is_supplier="true")
+        if hinweis:
+            return {"anzahl": 0, "bestellungen": [], **hinweis}
+        params["supplier"] = firma["pk"]
+    heute = date.today().isoformat()
+    aus = []
+    for po in _liste(await _rufe(request, "GET", "/api/order/po/", params=params)):
+        zeilen = _liste(await _rufe(request, "GET", "/api/order/po-line/",
+                                    params={"order": po["pk"], "part_detail": "true", "limit": 50}))
+        ziel = _datum(po.get("target_date"))
+        aus.append({k: v for k, v in {
+            "id": po["pk"], "nummer": po.get("reference"),
+            "lieferant": (po.get("supplier_detail") or {}).get("name"),
+            "status": po.get("status_text") or po.get("status"), "liefertermin": ziel,
+            "ueberfaellig": bool(ziel and ziel < heute and (po.get("status_text") or "") not in ("Complete", "Cancelled")),
+            "angelegt": _datum(po.get("creation_date")), "beschreibung": po.get("description") or None,
+            "positionen": [{"teil": ((z.get("part_detail") or {}).get("part_detail") or {}).get("name")
+                            or (z.get("part_detail") or {}).get("SKU") or z.get("part"),
+                            "bestellt": z.get("quantity"), "erhalten": z.get("received"),
+                            "preis": z.get("purchase_price")} for z in zeilen],
+        }.items() if v not in (None, "", [])} | _link("po", po["pk"]))
+    return {"anzahl": len(aus), "bestellungen": aus}
+
+
+class TeilName(BaseModel):
+    teil: str = Field(min_length=1, max_length=100)
+
+
+@router.post("/teile/lieferanten")
+async def teil_lieferanten(body: TeilName, request: Request) -> dict:
+    """Who supplies a part, under which SKU, at which prices (price breaks)."""
+    teil, hinweis = await _eins(request, "/api/part/", body.teil, "Teil")
+    if hinweis:
+        return {"anzahl": 0, "lieferanten": [], **hinweis}
+    sps = _liste(await _rufe(request, "GET", "/api/company/part/",
+                             params={"part": teil["pk"], "supplier_detail": "true", "limit": 50}))
+    aus = []
+    for sp in sps:
+        preise = _liste(await _rufe(request, "GET", "/api/company/price-break/",
+                                    params={"part": sp["pk"], "limit": 20}))
+        aus.append({k: v for k, v in {
+            "lieferant": (sp.get("supplier_detail") or {}).get("name"), "sku": sp.get("SKU"),
+            "verpackung": sp.get("pack_quantity") or None, "link_lieferant": sp.get("link") or None,
+            "preise": sorted([{"ab_menge": p.get("quantity"), "preis": p.get("price"),
+                               "waehrung": p.get("price_currency")} for p in preise],
+                             key=lambda p: float(p["ab_menge"] or 0)),
+        }.items() if v not in (None, "", [])})
+    return {"teil": teil["name"], "bestand": teil.get("in_stock"), "anzahl": len(aus), "lieferanten": aus,
+            **_link("part", teil["pk"])}
+
+
+class Auftragsposition(BaseModel):
+    teil: str = Field(min_length=1, max_length=100)
+    menge: float = Field(gt=0, le=1e9)
+    preis: float | None = Field(default=None, ge=0, le=1e9, description="unit sale price")
+
+
+class Kundenauftrag(BaseModel):
+    kunde: str = Field(min_length=1, max_length=100, description="existing customer company")
+    positionen: list[Auftragsposition] = Field(min_length=1, max_length=30)
+    referenz: str | None = Field(default=None, max_length=100, description="the customer's order number")
+    notiz: str | None = Field(default=None, max_length=250)
+
+
+@router.post("/kundenauftrag")
+async def kundenauftrag_anlegen(body: Kundenauftrag, request: Request) -> dict:
+    """A sales order (pending, nothing shipped) for a customer with part lines; says per
+    line whether stock covers it."""
+    kunde, hinweis = await _eins(request, "/api/company/", body.kunde, "Kunde", is_customer="true")
+    if hinweis:
+        return {"angelegt": False, **hinweis}
+    teile = []
+    for p in body.positionen:
+        teil, hinweis = await _eins(request, "/api/part/", p.teil, "Teil")
+        if hinweis:
+            return {"angelegt": False, **hinweis}
+        if teil.get("salable") is False:
+            return {"angelegt": False, "hinweis": f"„{teil['name']}“ ist in InvenTree nicht als verkäuflich markiert."}
+        teile.append((teil, p))
+    werte: dict = {"customer": kunde["pk"], "description": (body.notiz or "")[:250]}
+    if body.referenz:
+        werte["customer_reference"] = body.referenz
+    so = await _rufe(request, "POST", "/api/order/so/", json=werte)
+    zeilen = []
+    for teil, p in teile:
+        z: dict = {"order": so["pk"], "part": teil["pk"], "quantity": p.menge}
+        if p.preis is not None:
+            z["sale_price"] = p.preis
+        await _rufe(request, "POST", "/api/order/so-line/", json=z)
+        bestand = float(teil.get("in_stock") or 0)
+        zeilen.append({"teil": teil["name"], "menge": p.menge, "bestand": bestand,
+                       "gedeckt": bestand >= p.menge})
+    return {"angelegt": True, "id": so["pk"], "nummer": so.get("reference"), "kunde": kunde["name"],
+            "positionen": zeilen, "alles_gedeckt": all(z["gedeckt"] for z in zeilen),
+            "status": "angelegt (nichts zugeteilt oder versendet)", **_link("so", so["pk"])}
+
+
+class Baubarkeit(BaseModel):
+    teil: str = Field(min_length=1, max_length=100, description="the assembly")
+    menge: float = Field(default=1, gt=0, le=1e6, description="how many to build")
+
+
+@router.post("/baubarkeit")
+async def baubarkeit(body: Baubarkeit, request: Request) -> dict:
+    """Bill of materials × stock: how many can be built, which components are short."""
+    import math
+    teil, hinweis = await _eins(request, "/api/part/", body.teil, "Teil")
+    if hinweis:
+        return {"baubar": None, **hinweis}
+    if not teil.get("assembly"):
+        return {"baubar": None, "teil": teil["name"],
+                "hinweis": f"„{teil['name']}“ ist keine Baugruppe (keine Stückliste)."}
+    bom = _liste(await _rufe(request, "GET", "/api/bom/",
+                             params={"part": teil["pk"], "sub_part_detail": "true", "limit": 100}))
+    if not bom:
+        return {"baubar": None, "teil": teil["name"], "hinweis": "Die Stückliste ist leer."}
+    komponenten, maximal = [], None
+    for z in bom:
+        sub = z.get("sub_part_detail") or {}
+        pk = z.get("sub_part")
+        bestand = sub.get("unallocated_stock")
+        if bestand is None:
+            det = await _rufe(request, "GET", f"/api/part/{pk}/")
+            bestand = det.get("unallocated_stock", det.get("in_stock"))
+        bestand = float(bestand or 0)
+        je = float(z.get("quantity") or 0)
+        noetig = je * body.menge
+        reicht_fuer = math.floor(bestand / je) if je else None
+        if reicht_fuer is not None:
+            maximal = reicht_fuer if maximal is None else min(maximal, reicht_fuer)
+        komponenten.append({"teil": sub.get("full_name") or sub.get("name") or pk, "je_stueck": je,
+                            "noetig": noetig, "verfuegbar": bestand, "fehlt": max(0.0, noetig - bestand),
+                            **_link("part", pk)})
+    fehlend = [k for k in komponenten if k["fehlt"] > 0]
+    return {"teil": teil["name"], "gewuenscht": body.menge, "baubar": maximal is not None and maximal >= body.menge,
+            "maximal_baubar": maximal, "komponenten": komponenten, "fehlend": fehlend,
+            **_link("part", teil["pk"])}
+
+
+class Historie(BaseModel):
+    teil: str = Field(min_length=1, max_length=100)
+    anzahl: int = Field(default=20, ge=1, le=100)
+
+
+@router.post("/teile/historie")
+async def teil_historie(body: Historie, request: Request) -> dict:
+    """Stock movements of a part — what happened, when, by whom."""
+    teil, hinweis = await _eins(request, "/api/part/", body.teil, "Teil")
+    if hinweis:
+        return {"anzahl": 0, "bewegungen": [], **hinweis}
+    spuren = _liste(await _rufe(request, "GET", "/api/stock/track/",
+                                params={"part": teil["pk"], "limit": body.anzahl, "ordering": "-date",
+                                        "user_detail": "true"}))
+    aus = []
+    for s in spuren:
+        d = s.get("deltas") or {}
+        aus.append({k: v for k, v in {
+            "datum": str(s.get("date") or "")[:16].replace("T", " ") or None, "was": s.get("label"),
+            "menge": d.get("quantity"), "zugang": d.get("added"), "abgang": d.get("removed"),
+            "von": (s.get("user_detail") or {}).get("username"), "notiz": s.get("notes") or None,
+            "posten": s.get("item"),
+        }.items() if v not in (None, "")})
+    return {"teil": teil["name"], "bestand": teil.get("in_stock"), "anzahl": len(aus), "bewegungen": aus,
+            **_link("part", teil["pk"])}

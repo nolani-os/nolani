@@ -3,6 +3,17 @@
 All notable changes to this project are documented here. The project is in early preview and
 does not follow semantic versioning yet.
 
+## Unreleased
+
+- **README reorganised**: quick start near the top, one section each for the apps, the
+  assistant, looks, business apps, devices, privacy and status. All examples are recorded
+  again in the Bloom look; the looks section shows Shore, The Medical Company and Orchard.
+  The terms of the services a cell pulls as container images moved to
+  `THIRD_PARTY_NOTICES.md`.
+- **Test runs no longer leave contact cards in Odoo**: deleting the throwaway account kept
+  its contact, so every `run_tests.sh` added one more test contact that all users of the
+  cell saw. The clean-up now removes them (`deploy/cell/odoo_konto_weg.py`).
+
 ## 0.2.0 (2026-11-05): business apps, five new looks, companion apps
 
 - **Nolani works in the business apps**, always with the user's own account: in Odoo it

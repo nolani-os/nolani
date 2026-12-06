@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- May issue assistant API keys for ordinary users (never for administrators) and
+         nothing else. For a service account without admin rights. -->
+    <record id="group_schluesselausgabe" model="res.groups">
+        <field name="name">Assistant key issuer</field>
+        <field name="comment">May issue API keys of ordinary internal users for the assistant's tools.</field>
+    </record>
+</odoo>

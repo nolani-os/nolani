@@ -57,6 +57,17 @@ BUILTIN_APPS: list[dict] = [
         "permissions": [],
     },
     {
+        # Business processes the assistant works through on its own: what waits for
+        # the user's approval, each case with its log, limits and event inlets
+        # (routers/vorgaenge.py).
+        "id": "clara-vorgaenge", "name": "Vorgänge", "icon": "\U0001f9fe",
+        "description": "Geschäftsvorgänge, die der Assistent selbst abarbeitet — Freigaben, Protokoll, Grenzen",
+        "type": "internal", "category": "productivity", "source": "builtin",
+        "activated": True, "showInStartMenu": True, "pinned": False,
+        "window": {"defaultWidth": 980, "defaultHeight": 720, "minWidth": 420, "minHeight": 400, "maximizable": True},
+        "permissions": [],
+    },
+    {
         # Important: "Idea Suite" and "Knowledge Suite" became ONE app
         # ("Wissen"/knowledge). This entry stays because deep links depend on it
         # (`?app=ideas`, ntfy notifications, Clara replies, bookmarks) — it opens

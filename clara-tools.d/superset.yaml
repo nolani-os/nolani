@@ -1,0 +1,111 @@
+# CELL ONLY — endpoints are the cell's internal names; never copy into the home tools directory.
+# Superset (dashboards, analyses) tools for Clara in a cell — only where the optional app
+# `superset` runs (betriebsprofil.OPTIONAL_APPS drops this file otherwise)..
+# Identity: always the CALLER's own Superset account (`per_user`). The cell creates that
+# access on first use (services/zellen_zugaenge._superset); every call signs in as the user,
+# so data sources, row-level security and database rights apply as in Superset's UI.
+# Everything here READS. Nothing is created, changed or deleted in Superset.
+tools:
+  - name: list_dashboards
+    description: |
+      The dashboards the user may see in Superset (title, id, status, last change), newest
+      change first; `suche` filters by title. Every hit has a `link`. To show a dashboard
+      to the user use navigate_to superset/dashboard {id}. Use it for "which dashboards do
+      we have", "show me the sales dashboard".
+    endpoint: "http://localhost:8090/api/claraos/superset/dashboards"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: superset
+    credential_key: zugang
+    auth_scheme: "header:x-superset-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        suche: { type: string, maxLength: 200 }
+        anzahl: { type: integer, minimum: 1, maximum: 50, default: 20 }
+
+  - name: dashboard_charts
+    description: |
+      The charts of one dashboard (title or id): chart id, name and type. Use the chart id
+      with chart_data to read the numbers.
+    endpoint: "http://localhost:8090/api/claraos/superset/dashboard/charts"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: superset
+    credential_key: zugang
+    auth_scheme: "header:x-superset-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        dashboard: { type: string, minLength: 1, maxLength: 200, description: "dashboard title or id" }
+      required: [dashboard]
+
+  - name: chart_data
+    description: |
+      The numbers behind a chart (its saved query) as rows with column names — read a KPI,
+      compare values, answer "what does the revenue chart say for October". If the chart
+      has no saved query the answer says so; then use run_sql.
+    endpoint: "http://localhost:8090/api/claraos/superset/chart/daten"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: superset
+    credential_key: zugang
+    auth_scheme: "header:x-superset-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        chart: { type: integer, minimum: 1, description: "chart id from dashboard_charts" }
+        zeilen: { type: integer, minimum: 1, maximum: 500, default: 50 }
+      required: [chart]
+
+  - name: list_datasets
+    description: |
+      What can be queried: the databases (with id; `schreibend_erlaubt` is always to be
+      ignored — this assistant only reads) and the datasets/tables the user may use. With
+      `dataset` (table name or id) the columns and metrics of that one table — ALWAYS look
+      at the columns before writing SQL. A dataset with `sql_view` is virtual: query its
+      SQL (as a subquery), not a table of that name.
+    endpoint: "http://localhost:8090/api/claraos/superset/datasets"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: superset
+    credential_key: zugang
+    auth_scheme: "header:x-superset-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        suche: { type: string, maxLength: 200, description: "part of a table name" }
+        dataset: { type: string, maxLength: 200, description: "table name or id → its columns" }
+        anzahl: { type: integer, minimum: 1, maximum: 100, default: 30 }
+
+  - name: run_sql
+    description: |
+      Answer a data question with ONE read-only SQL statement (SELECT/WITH), run as the
+      user in SQL Lab against `datenbank_id` (from list_datasets). Use the table and
+      column names exactly as list_datasets shows them, aggregate in SQL (GROUP BY, ORDER
+      BY, LIMIT), and report the numbers with their units. Anything that changes data is
+      refused. Max 500 rows.
+    endpoint: "http://localhost:8090/api/claraos/superset/sql"
+    method: POST
+    auth: api_key
+    per_user: true
+    credential_app_id: superset
+    credential_key: zugang
+    auth_scheme: "header:x-superset-zugang"
+    schema:
+      type: object
+      additionalProperties: false
+      properties:
+        datenbank_id: { type: integer, minimum: 1 }
+        sql: { type: string, minLength: 6, maxLength: 8000 }
+        schema: { type: string, maxLength: 200 }
+        zeilen: { type: integer, minimum: 1, maximum: 500, default: 100 }
+      required: [datenbank_id, sql]
