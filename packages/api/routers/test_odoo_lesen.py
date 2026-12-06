@@ -221,6 +221,8 @@ def test_verkaufschance_ohne_crm_sagt_es(client, odoo):
 
 def test_link_daheim_zeigt_auf_den_heim_host(monkeypatch):
     import domains_generated as domains
+    if "odoo" not in {**domains.APP_HOSTS, **domains.PENDING_HOSTS}:
+        pytest.skip("this setup has no home host for Odoo")
     monkeypatch.setattr(ol, "BASE_DOMAIN", "")
     monkeypatch.setattr(ol, "IS_CELL", False)
     assert ol._link("crm.lead", 5) == {"link": domains.url("odoo") + "/odoo/crm.lead/5"}

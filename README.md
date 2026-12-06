@@ -94,7 +94,6 @@ replaces it.
 | Personal browser | A browser in a window; downloads land in your files | Selkies, Chromium |
 | Social (optional) | Your own Mastodon and PeerTube | Mastodon, PeerTube |
 | Business apps (optional) | ERP/CRM, parts and stock, dashboards, marketing automation, HR | Odoo, InvenTree, Apache Superset, Mautic, OrangeHRM |
-| Cases (with Odoo) | Order, replenishment and supplier invoice run on their own and wait only for your approval | NolaniOS |
 
 Apps marked NolaniOS are written in this repository. The others run unchanged in their own
 containers. NolaniOS signs you in to them through one identity provider (Authentik, OpenID
@@ -183,37 +182,6 @@ Nolani works in three of them, always with your own account and rights:
   campaign. Nothing is sent or published; that stays your click in Mautic.
 - **InvenTree**: find parts and what runs low, create a part with stock, book stock in and
   out, draft a purchase order at a supplier.
-
-### Cases: processes that run and wait only for your decisions
-
-<table>
-  <tr>
-    <td><img src="docs/assets/cases-approval.webp" alt="The Cases app: an order that arrived by mail waits for approval, the card names order number, customer, net amount and why it was not confirmed automatically"><br><b>Approval</b>: a binding step waits with the facts behind it</td>
-    <td><img src="docs/assets/cases-log.webp" alt="The log of the case after the approval: event, quotation drafted, confirmation proposed, approved, delivery state read"><br><b>Log</b>: every step, who took it and what came of it</td>
-  </tr>
-</table>
-
-With Odoo switched on, the **Cases** app lets a business process run from start to end. An
-order arrives as a mail in a folder of your mailbox that you name. Nolani finds the customer,
-matches the ordered products, drafts the quotation in Odoo and reads the facts. Reading and
-drafting run unattended. A binding step becomes an approval card, unless the amount stays
-within a limit you set and nothing speaks against it (a new customer, short stock, a
-difference between order, receipt and invoice). After your click the case continues by
-itself, and every step is in its log.
-
-- **What starts a case:** unread messages in a mail folder of your own mailbox. There is no
-  address for outside systems.
-- **What it does in Odoo today:** quotation and order confirmation, a purchase order for what
-  runs short, the customer invoice for a delivered order, a supplier's invoice drawn from the
-  purchase order and posted after a three-way match. Confirming an order or placing a
-  purchase order lets Odoo mail the document to the customer or supplier, so these are
-  binding steps. It makes no payments. The end-to-end run on a cell covers the order
-  confirmation and the supplier's invoice by button; the other steps are covered up to the
-  approval card.
-- **Who decides:** limits and mail folders are set by button in the app. The rule for what
-  may run unattended is code, not a prompt (`packages/api/services/vorgaenge.py`).
-- **Model:** the cases are worked through by a small runner in the API, through LiteLLM. They
-  do not need the hosted agent runtime.
 
 <details>
 <summary>Screenshots of the five apps</summary>
